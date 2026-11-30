@@ -2,7 +2,7 @@
   "manifest_version": "0.4",
   "name": "inventor-mcp",
   "display_name": "Autodesk Inventor",
-  "version": "0.4.0",
+  "version": "0.4.1",
   "description": "Drive a live Autodesk Inventor session: parameters, iProperties, assemblies, joints, lightening pockets, export. Windows only.",
   "author": {
     "name": "Noah Fang",

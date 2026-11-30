@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.4.1 (2026-11-30)
+
+- Feature tools no longer leave sketches shared. Inventor marks some sketches shared when a feature consumes them (loft sections especially), which made them show in every feature using them; `extrude`, `revolve`, `loft` and `sweep` now restore each sketch's previous shared state. Sketches you shared yourself stay shared.
+
 ## 0.4.0 (2026-11-30)
 
 - `loft` (two or more section sketches), `sweep` (profile along a 2D or 3D path, optional guide rail or taper) and `create_sketch_3d` (spline or polyline through model points, for computed paths). Loft rails and centerlines aren't offered: Inventor's API rejects them from this server.

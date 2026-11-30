@@ -131,6 +131,18 @@ def rename(obj: Any, name: Optional[str]) -> None:
             continue
 
 
+@contextlib.contextmanager
+def keep_sketches_unshared(sketches: list[Any]):
+    """Inventor sometimes marks a sketch shared when a feature consumes it (loft sections
+    especially), which leaves it showing in every feature that uses it. Put back the
+    shared state each sketch had before the call; sketches the user shared stay shared."""
+    before = [(sk, safe(lambda: bool(sk.Shared), True)) for sk in sketches]
+    yield
+    for sk, was in before:
+        if not was and safe(lambda: bool(sk.Shared), False):
+            safe(lambda: setattr(sk, "Shared", False))
+
+
 def part_definition(doc: Any) -> Any:
     if doc.DocumentType != K_PART:
         raise InventorError(f"'{doc.DisplayName}' isn't a part; this tool works on .ipt files.")
@@ -773,7 +785,7 @@ def extrude(
     sk = sketch_by_name(cd, sketch)
     if not through_all and distance_mm is None:
         raise InventorError("Give distance_mm, or through_all=true.")
-    with transaction(app, doc, "MCP extrude"):
+    with transaction(app, doc, "MCP extrude"), keep_sketches_unshared([sk]):
         prof = _profile(app, sk, profile_entities)
         ext = cd.Features.ExtrudeFeatures
         definition = ext.CreateExtrudeDefinition(prof, OPERATIONS[operation])
@@ -795,7 +807,7 @@ def revolve(
 ) -> dict[str, Any]:
     cd = part_definition(doc)
     sk = sketch_by_name(cd, sketch)
-    with transaction(app, doc, "MCP revolve"):
+    with transaction(app, doc, "MCP revolve"), keep_sketches_unshared([sk]):
         prof = _profile(app, sk, profile_entities)
         ax = resolve_axis(app, cd, axis, sketch=sk)
         rev = cd.Features.RevolveFeatures
@@ -874,7 +886,8 @@ def loft(
     cd = part_definition(doc)
     if len(sections) < 2:
         raise InventorError("A loft needs at least 2 sections (sketch names, in order).")
-    with transaction(app, doc, "MCP loft"):
+    section_sketches = [sketch_by_name(cd, s if isinstance(s, str) else s["sketch"]) for s in sections]
+    with transaction(app, doc, "MCP loft"), keep_sketches_unshared(section_sketches):
         profiles = object_collection(app, [_section_profile(app, cd, s) for s in sections])
         lf = cd.Features.LoftFeatures
         d = lf.CreateLoftDefinition(profiles, OPERATIONS[operation])
@@ -893,7 +906,11 @@ def sweep(
     profile_entities: Optional[list[str]] = None, name: Optional[str] = None,
 ) -> dict[str, Any]:
     cd = part_definition(doc)
-    with transaction(app, doc, "MCP sweep"):
+    involved = [sketch_by_name(cd, profile_sketch)]
+    for spec in (path, guide_rail):
+        if spec is not None:
+            involved.append(find_any_sketch(cd, spec if isinstance(spec, str) else spec["sketch"])[0])
+    with transaction(app, doc, "MCP sweep"), keep_sketches_unshared(involved):
         prof = _profile(app, sketch_by_name(cd, profile_sketch), profile_entities)
         pth = make_path(cd, path)
         sf = cd.Features.SweepFeatures
