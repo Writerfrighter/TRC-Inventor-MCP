@@ -10,6 +10,13 @@ First public release.
 - ChatGPT desktop app / Codex plugin (local MCP server).
 - Settings can also be set in `%LOCALAPPDATA%\inventor-mcp\settings.json`; `inventor_status` reports `scripting_enabled`.
 
+### Modeling tools (work with code execution off)
+- Sketches from geometry data: `create_sketch`, `constrain_sketch`, `describe_sketch`. Planes can be origin/work/offset planes or a face picked by a point; dimensions accept numbers or expressions; redundant dimensions become driven.
+- Features: `extrude`, `revolve`, `add_holes` (plain, counterbore, countersink, tapped metric or inch; hole grids at any pitch, e.g. goBILDA 8 mm or FRC 0.5/1 in; sizes with units; automatic drill direction), `rectangular_pattern`, `circular_pattern`, `mirror_features`, `fillet_edges`, `chamfer_edges`.
+- Assemblies: `add_face_constraint` (mate, flush, angle, axis mate, insert on real geometry) and `measure`.
+- Output: `export_parts` (every part to STEP/STL/IGES/SAT, or sheet-metal flat patterns to DXF) and `create_drawing` (base + projected views, optional PDF).
+- Feature and constraint health is reported in words (`ok`, `driver lost`, ...).
+
 ### Security
 - Autodesk's iLogic rule and event-trigger tools (`create_ilogic_rule`, `edit_ilogic_rule`, `run_ilogic_rule`, `edit_event_triggers`, `manage_external_rule_directories`) now sit behind the code-execution switch with the Python/iLogic script tools.
 - Code tools share one circuit breaker: after a failed script or rule, the next call needs `acknowledge_error=true`.
@@ -22,4 +29,4 @@ First public release.
 - `remove_lightening_pockets` edits the part in a visible window.
 - `run_inventor_script` no longer leaves a transaction open after `exit()`, and its description now says only the active document is rolled back.
 - `capture_view` removes its temp files; reading the BOM no longer marks the assembly modified; image export restores the active document and detects files that weren't rewritten.
-- Partial document names only match file names; old plans and jobs are cleaned up; cancelled calls stay tracked; a launch that never becomes ready reports an error.
+- Document names resolve most-specific first (full path, then the document's own name, then file name), preferring open windows over parts loaded behind an assembly or drawing; partial names only match file names; old plans and jobs are cleaned up; cancelled calls stay tracked; a launch that never becomes ready reports an error.

@@ -7,7 +7,7 @@ It talks to Inventor through its COM API from an ordinary Python process, so the
 ## Requirements
 
 - Windows with Autodesk Inventor installed (developed against the 2024–2027 API; nothing version-specific is used)
-- [uv](https://docs.astral.sh/uv/) for the plugin installs (`winget install astral-sh.uv`); it fetches Python 3.10+ and the dependencies on first launch. A manual install needs Python 3.10+ instead.
+- [uv](https://docs.astral.sh/uv/) on your `PATH` for the extension and plugin installs (`winget install astral-sh.uv`); it fetches Python 3.10+ and the dependencies on first launch. A manual install needs Python 3.10+ instead.
 
 ## Install
 
@@ -102,9 +102,10 @@ You can also turn individual tools off in your client: in Claude Code with a per
 | Viewing | `capture_view` (returns a PNG; can snap to front/top/iso and fit), `get_selection` (what you have selected in Inventor) |
 | Parameters & properties | `list_parameters`, `set_parameters`, `add_user_parameter`, `get_iproperties`, `set_iproperties`, `set_material` |
 | Parts | `list_features`, `set_features_suppressed`, `get_physical_properties`, `sketch_and_extrude`, `fillet_all_edges` |
-| Assemblies | `get_assembly_tree`, `get_bill_of_materials`, `place_component`, `transform_component`, `set_component_state` (visible / suppressed / grounded), `delete_component`, `replace_component`, `list_constraints`, `add_origin_constraint`, `add_joint`, `find_geometry`, `edit_constraint` (constraints and joints), `check_interference` |
+| Sketches & features | `create_sketch`, `constrain_sketch`, `describe_sketch`, `extrude`, `revolve`, `add_holes`, `rectangular_pattern`, `circular_pattern`, `mirror_features`, `fillet_edges`, `chamfer_edges` (see [Modeling without scripts](#modeling-without-scripts)) |
+| Assemblies | `get_assembly_tree`, `get_bill_of_materials`, `place_component`, `transform_component`, `set_component_state` (visible / suppressed / grounded), `delete_component`, `replace_component`, `list_constraints`, `add_origin_constraint`, `add_joint`, `find_geometry`, `edit_constraint` (constraints and joints), `add_face_constraint`, `check_interference`, `measure` |
 | Lightening pockets | `plan_lightening_pockets` (preview image + mass estimate; changes nothing), `apply_lightening_pockets`, `remove_lightening_pockets` |
-| Export | `export_document` (.stp, .igs, .sat, .stl, .obj, .pdf, .dwg, .dxf, .png) |
+| Export & drawings | `export_document` (.stp, .igs, .sat, .stl, .obj, .pdf, .dwg, .dxf, .png), `export_parts` (every part in an assembly, or sheet-metal flat patterns to DXF), `create_drawing` |
 | Long calls | `job_result`: collects the result of any call that answered `still_running` |
 | Escape hatch | `run_inventor_script`: only when code execution is on (see [Settings](#settings)) |
 | Autodesk official (2027.2+) | iLogic rules and event triggers, Model States / iPart / iAssembly tables, representations, `edit_parameter`, `edit_properties`, `export_document_as_pdf`, `export_document_as_image`, `set_view`, `get_project_info`, `find_materials`, … (see below) |
@@ -118,6 +119,15 @@ You can also turn individual tools off in your client: in Claude Code with a per
 - **Options:** `angle_deg`, `angle_limits_deg`, `linear_limits_mm`, `gap_mm`, `flip`, `flip_alignment`, `name`.
 
 Hints point at a part, not a sub-assembly: use `Drivetrain:1/Motor:1`, not `Drivetrain:1`. Geometry is found with Inventor's own point lookup (`SurfaceBody.LocateUsingPoint`), not by walking edges, because reading a goBILDA channel's 5,000 edges over COM takes about two minutes. A pick takes about a second.
+
+### Modeling without scripts
+
+These tools cover what scripts were mostly used for, with plain data in and no code, so they work with code execution off. Each one is a single undo step: if any part fails, Inventor rolls the whole call back.
+
+- **Sketches:** `create_sketch` draws lines, circles, arcs, rectangles, closed polygons, slots and points on an origin plane, a work plane, an offset plane or a flat face picked by a point (`{"face_near_mm": [x, y, z]}`). Points can be sketch coordinates `[x, y]` or model coordinates `[x, y, z]`, which is easier on faces. Endpoints that meet are joined, and dimensions and constraints refer to geometry as `e0.bottom`, `line3`, `circle1.center` or `origin`. A dimension that would over-constrain the sketch is added as driven, the way Inventor's own dialog offers. The result reports whether the sketch is fully constrained. Use `constrain_sketch` to finish dimensioning and `describe_sketch` to list every entity with its reference.
+- **Features:** `extrude` and `revolve` work on a named sketch (all of its profiles or chosen ones). `add_holes` makes plain, counterbored, countersunk and tapped holes (`M4x0.7`, `10-32 UNF`), at points or on a hole grid: goBILDA's 8 mm (`"pitch": 8`) or FRC's 0.5 in and 1 in (`"pitch": "0.5 in"`). Sizes take a unit (`"0.201 in"`, `"1/4 in"`) or plain millimetres, and the feature keeps the unit you gave. Its placement sketch is dimensioned for you, grid spacing as `3 * 0.5 in`-style expressions, and the drill direction is worked out automatically. `rectangular_pattern`, `circular_pattern` and `mirror_features` repeat features by name, and `fillet_edges` and `chamfer_edges` act on edges picked by a point.
+- **Assemblies:** `add_face_constraint` makes mate, flush and angle constraints between faces, axis mates between cylinders, and inserts between circular edges. It picks geometry by occurrence and approximate point, or from your selection.
+- **Checking and output:** `measure` gives the distance (and angle) between faces, edges, points or origin geometry. `export_parts` writes every part in an assembly to STEP/STL/IGES/SAT, or sheet-metal flat patterns to DXF. `create_drawing` makes a base view plus top, right and iso views of a saved part or assembly, scaled to the sheet, with an optional PDF.
 
 ### Autodesk's official Inventor MCP tools
 
@@ -169,11 +179,14 @@ Some links between Claude and your computer give up after about 60 s while Inven
 - "Check the drivetrain for interference."
 - "Give me a BOM with part numbers, then fill in missing descriptions."
 - "Place `C:\TRC\Parts\Bearing.ipt` and make it coaxial with the shaft's Z axis."
-- "Export every part in this assembly to STEP for the laser cutter vendor." *(uses scripting)*
+- "Export every part in this assembly to STEP for the laser cutter vendor."
+- "Add four M4 tapped holes on the 8 mm goBILDA grid in the top face of this plate."
+- "Put #10 clearance holes on a 1 in grid along this 2x1 tube, starting 0.5 in from the end."
+- "Make a drawing of the turret plate with top, right and iso views and save it as a PDF."
 
 ## About `run_inventor_script`
 
-The fixed tools cover common work, but Inventor's API is huge (sheet metal, drawings, iLogic, frame generator...). With scripting on, Claude can write a short Python snippet against the full COM API for anything else, with `app`, `doc`, `items(collection)`, `to_cm`, `to_mm` and `math` in scope. Code runs in the server process with your user's permissions, which is why it's off by default. Your MCP client asks before each tool call unless you've allowed it to run automatically, so read scripts before approving them, especially if Claude has been reading content you didn't write.
+The structured tools cover most modeling, but Inventor's API is huge (sheet metal, drawings, iLogic, frame generator...). With scripting on, Claude can write a short Python snippet against the full COM API for anything else, with `app`, `doc`, `items(collection)`, `to_cm`, `to_mm` and `math` in scope. Code runs in the server process with your user's permissions, which is why it's off by default. Your MCP client asks before each tool call unless you've allowed it to run automatically, so read scripts before approving them, especially if Claude has been reading content you didn't write.
 
 ## Design notes
 
