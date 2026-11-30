@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.4.0 (2026-11-30)
+
+- `loft` (two or more section sketches), `sweep` (profile along a 2D or 3D path, optional guide rail or taper) and `create_sketch_3d` (spline or polyline through model points, for computed paths). Loft rails and centerlines aren't offered: Inventor's API rejects them from this server.
+- `create_sketch` takes three-point arcs (unambiguous on mirrored sketch axes) and splines, and `data_driven: true` for geometry computed from data, which is exempt from the fully-dimensioned rule.
+- The server instructions and the `inventor-modeling` skill now cover the exemption and a simulate-then-build workflow: compute paths and sections with a script (when code execution is on), then build them with the structured tools.
+
 ## 0.3.0 (2026-11-30)
 
 First public release.

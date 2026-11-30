@@ -1,7 +1,7 @@
 {
   "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
   "name": "inventor-mcp",
-  "version": "0.3.0",
+  "version": "0.4.0",
   "description": "Drive a live Autodesk Inventor session on Windows: parameters, iProperties, assemblies, joints, interference, lightening pockets, export.",
   "author": {
     "name": "Noah Fang",

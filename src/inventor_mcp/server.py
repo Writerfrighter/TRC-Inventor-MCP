@@ -104,7 +104,7 @@ mcp = _Server(
     instructions=(
         "Tools for a live Autodesk Inventor session. Units: mm, degrees, kg. "
         "Start with inventor_status or list_documents. For modeling, use the structured tools "
-        "(create_sketch, constrain_sketch, extrude, revolve, add_holes, patterns, mirror_features, "
+        "(create_sketch, constrain_sketch, extrude, revolve, loft, sweep, create_sketch_3d, add_holes, patterns, mirror_features, "
         "fillet_edges, chamfer_edges, add_face_constraint, measure, export_parts, create_drawing) "
         "before reaching for scripts. Use capture_view to see the "
         "model after changes. Parameter edits are the safest way to change "
@@ -113,7 +113,12 @@ mcp = _Server(
         "plate, call plan_lightening_pockets, show the user the preview, then "
         "apply_lightening_pockets with the plan_id. Every sketch you create or edit must "
         "end fully dimensioned (Sketch.ConstraintStatus == 51713), except lightening-pocket "
-        "sketches, which stay undimensioned. Dimension from design intent, not just the "
+        "sketches and data-driven geometry (computed by a simulation or fitted to data, e.g. a "
+        "simulated ball path or dozens of loft sections), which stay undimensioned; mark those "
+        "data_driven and name them after their source. When geometry is better found by "
+        "simulation than by hand (trajectories, clearances along a path), compute it with "
+        "run_inventor_script if code execution is on, then build it with create_sketch_3d / "
+        "loft / sweep. Dimension from design intent, not just the "
         "origin: mating hole patterns get their spacing plus one location from the feature "
         "they line up with; goBILDA grid holes from an anchor hole in multiples of the 8/24 mm "
         "pitch; parts driven by motion from axle/wheel centres or parameters. Use the origin "
@@ -1529,18 +1534,19 @@ def create_sketch(
     constraints: Optional[list[dict[str, Any]]] = None,
     name: Optional[str] = None,
     auto_constraints: bool = True,
+    data_driven: bool = False,
     part: Optional[str] = None,
 ):
     """Create a sketch from geometry data (no code). All mm.
 plane: 'XY'|'XZ'|'YZ', a work plane name, {'face_near_mm': [x,y,z]} (planar face nearest that model point), or {'offset_from': 'XY', 'offset_mm': 20} (adds a work plane).
 entities (draw at the real coordinates; points are [x,y] sketch mm or [x,y,z] model mm, which is easiest on faces):
- {'type':'line','start':p,'end':p} | {'type':'circle','center':p,'diameter':d} | {'type':'arc','center':p,'start':p,'end':p,'ccw':true} | {'type':'rectangle','corner':p,'opposite':p} or {'type':'rectangle','center':p,'width':w,'height':h} | {'type':'polygon','points':[p,...]} (closed) | {'type':'slot','start':p,'end':p,'width':w} | {'type':'point','at':p}.
+ {'type':'line','start':p,'end':p} | {'type':'circle','center':p,'diameter':d} | {'type':'arc','start':p,'through':p,'end':p} (three-point, unambiguous; preferred) or {'type':'arc','center':p,'start':p,'end':p,'ccw':true} (ccw is in sketch axes, which may be flipped relative to the model) | {'type':'spline','points':[p,...]} (fit points) | {'type':'rectangle','corner':p,'opposite':p} or {'type':'rectangle','center':p,'width':w,'height':h} | {'type':'polygon','points':[p,...]} (closed) | {'type':'slot','start':p,'end':p,'width':w} | {'type':'point','at':p}.
 Coincident endpoints are joined automatically; geometry at the origin is built on the projected origin point. auto_constraints adds horizontal/vertical to axis-aligned lines and tangency to slots.
 constraints (refs: 'origin', 'e0' = first input entity, 'e0.start'/'.end'/'.center', rectangle 'e0.bottom'/'top'/'left'/'right' and corners 'e0.bottom_left'..., slot 'e1.c1'/'e1.c2'; or Inventor numbering 'line3', 'circle1.center', 'arc2'):
  {'type':'distance','a':ref,'b':ref,'orientation':'horizontal'|'vertical'|'aligned','value'?} | {'type':'length','entity':line} | {'type':'diameter'|'radius','entity':circle_or_arc} | {'type':'angle','a':line,'b':line} | {'type':'horizontal'|'vertical','entity':line} | {'type':'parallel'|'perpendicular'|'collinear'|'equal'|'tangent'|'concentric'|'coincident'|'midpoint'|'horizontal_align'|'vertical_align','a':ref,'b':ref}.
-'value' is a number (mm/deg) or an expression with units ('6 in', '3 * 8 mm', 'Pitch * 2'); omit it to keep the drawn size. Dimension from design intent (mating holes from each other plus one location; goBILDA holes in 8 mm pitch multiples; the origin only where it means something). Returns status (aim for fully_constrained), entity refs and the sketch axes in model space. part: part name/path or occurrence; default active document."""
+'value' is a number (mm/deg) or an expression with units ('6 in', '3 * 8 mm', 'Pitch * 2'); omit it to keep the drawn size. Dimension from design intent (mating holes from each other plus one location; goBILDA holes in 8 mm pitch multiples; the origin only where it means something). Returns status (aim for fully_constrained), entity refs and the sketch axes in model space. data_driven=true marks geometry computed from data (a simulation, fitted points, many loft sections): it's exempt from dimensioning. part: part name/path or occurrence; default active document."""
     doc = _edit_part(app, part)
-    return modeling.create_sketch(app, doc, plane, entities, constraints, name, auto_constraints)
+    return modeling.create_sketch(app, doc, plane, entities, constraints, name, auto_constraints, data_driven)
 
 
 @inventor_tool
@@ -1590,6 +1596,50 @@ def revolve(
     """Revolve a sketch profile about an axis: 'X'|'Y'|'Z', a work axis name, a line in the sketch ('line2'), or {'edge_near_mm': [x,y,z]}. Full 360 unless angle_deg is given."""
     doc = _edit_part(app, part)
     return modeling.revolve(app, doc, sketch, axis, angle_deg, direction, operation, profile_entities, name)
+
+
+@inventor_tool
+def create_sketch_3d(
+    app,
+    points_mm: list[list[float]],
+    kind: Literal["spline", "polyline"] = "spline",
+    name: Optional[str] = None,
+    part: Optional[str] = None,
+):
+    """3D sketch through model-space points [[x,y,z],...] in mm: one smooth spline through all of them, or a polyline. Meant for computed paths (a simulated ball trajectory, a fitted curve) to use as a sweep path or guide rail. Data-driven, so it isn't dimensioned."""
+    doc = _edit_part(app, part)
+    return modeling.create_sketch_3d(app, doc, points_mm, kind, name)
+
+
+@inventor_tool
+def loft(
+    app,
+    sections: list[Union[str, dict[str, Any]]],
+    operation: Literal["join", "cut", "intersect", "new_body"] = "join",
+    closed: bool = False,
+    name: Optional[str] = None,
+    part: Optional[str] = None,
+):
+    """Loft through 2+ closed section sketches, in order: sketch names, or {'sketch': name, 'profile_entities': [refs]} to pick one region. Put sections on offset planes (create_sketch plane {'offset_from': 'XY', 'offset_mm': d}). Dimension a few meaningful sections (mouth, throat, exit) rather than many; sections computed from a simulation can be data_driven. Rails and centerlines aren't available through Inventor's API here: add sections, or use sweep with guide_rail."""
+    doc = _edit_part(app, part)
+    return modeling.loft(app, doc, sections, operation, closed, name)
+
+
+@inventor_tool
+def sweep(
+    app,
+    profile_sketch: str,
+    path: Union[str, dict[str, Any]],
+    operation: Literal["join", "cut", "intersect", "new_body"] = "join",
+    guide_rail: Optional[Union[str, dict[str, Any]]] = None,
+    taper_deg: Optional[float] = None,
+    profile_entities: Optional[list[str]] = None,
+    name: Optional[str] = None,
+    part: Optional[str] = None,
+):
+    """Sweep a closed profile along a path. path and guide_rail: a sketch name (2D or 3D; its first curve, connected curves chain automatically) or {'sketch': name, 'entity': 'spline1'}. The profile's plane should be square to the path where the path starts. guide_rail scales the profile to follow a second curve (a flared funnel or tapering channel); taper_deg tapers it uniformly."""
+    doc = _edit_part(app, part)
+    return modeling.sweep(app, doc, profile_sketch, path, operation, guide_rail, taper_deg, profile_entities, name)
 
 
 @inventor_tool
@@ -1775,7 +1825,7 @@ if SCRIPTING_ENABLED:
 
     @inventor_tool
     def run_inventor_script(app, code: str, acknowledge_error: bool = False):
-        """Run Python against the Inventor COM API for anything the other tools don't cover. Globals: app, doc (active document), items(coll) for 1-based collections, find_document(app, name), find_occurrence(asm_def, 'A:1/B:1'), resolve_document(app, ref), open_for_edit(app, doc), com_type(obj), to_cm/to_mm, math, state (a dict kept between calls). Assign to `result` (JSON-able) to return a value; print() output is returned too. Internal units are cm and radians. Enum gotchas: kPlaneSurface=5890 (5891 is cylinder); Plane.Normal ignores face sense. Draw sketch geometry from plain Point2d coordinates, then Merge endpoints of lines you drew (never Merge into a projected/reference point; build on it instead), then dimension it fully from design-intent references (DimensionConstraints.AddTwoPointDistance / AddDiameter / AddOffset; DimensionOrientationEnum kHorizontalDim=19201, kVerticalDim=19202, kAlignedDim=19203) and check Sketch.ConstraintStatus == 51713 (fully constrained; 51714 = under). Lightening-pocket sketches are the exception: leave them undimensioned. Each script runs in one transaction on the ACTIVE document: if it raises, that document's changes are rolled back, but edits to other documents are not, so activate the document you edit first. After a failed script the next call is refused until you pass acknowledge_error=true; first check state with a read-only script and do not retry the same goal with a riskier API call."""
+        """Run Python against the Inventor COM API for anything the other tools don't cover. Globals: app, doc (active document), items(coll) for 1-based collections, find_document(app, name), find_occurrence(asm_def, 'A:1/B:1'), resolve_document(app, ref), open_for_edit(app, doc), com_type(obj), to_cm/to_mm, math, state (a dict kept between calls). Assign to `result` (JSON-able) to return a value; print() output is returned too. Internal units are cm and radians. Enum gotchas: kPlaneSurface=5890 (5891 is cylinder); Plane.Normal ignores face sense. Draw sketch geometry from plain Point2d coordinates, then Merge endpoints of lines you drew (never Merge into a projected/reference point; build on it instead), then dimension it fully from design-intent references (DimensionConstraints.AddTwoPointDistance / AddDiameter / AddOffset; DimensionOrientationEnum kHorizontalDim=19201, kVerticalDim=19202, kAlignedDim=19203) and check Sketch.ConstraintStatus == 51713 (fully constrained; 51714 = under). Exceptions, left undimensioned: lightening-pocket sketches and data-driven geometry computed here (simulation results, fitted curves, many loft sections); name them after their source. Use scripts for that computation, then build the geometry with create_sketch_3d / loft / sweep where possible. Each script runs in one transaction on the ACTIVE document: if it raises, that document's changes are rolled back, but edits to other documents are not, so activate the document you edit first. After a failed script the next call is refused until you pass acknowledge_error=true; first check state with a read-only script and do not retry the same goal with a riskier API call."""
         if LAST_SCRIPT_ERROR and not acknowledge_error:
             return {
                 "ok": False,

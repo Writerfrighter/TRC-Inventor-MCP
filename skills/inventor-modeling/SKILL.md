@@ -20,7 +20,8 @@ Use these first; reach for `run_inventor_script` only when nothing here fits, an
 | Job | Tool |
 |---|---|
 | Sketch geometry | `create_sketch`, then `constrain_sketch` until `fully_constrained`; `describe_sketch` to see refs |
-| Solid features | `extrude`, `revolve` (by sketch name) |
+| Solid features | `extrude`, `revolve`, `loft` (2+ section sketches), `sweep` (profile along a path, optional guide rail) |
+| Computed paths | `create_sketch_3d` (spline or polyline through model points, e.g. a simulated ball path) |
 | Holes | `add_holes` (plain, counterbore, countersink, tapped; points or a grid) |
 | Repeat / mirror | `rectangular_pattern`, `circular_pattern`, `mirror_features` |
 | Edges | `fillet_edges`, `chamfer_edges` (edges picked by a point on them) |
@@ -31,7 +32,10 @@ Use these first; reach for `run_inventor_script` only when nothing here fits, an
 ## Sketch rules
 
 - Draw at the real coordinates. Give points as `[x, y, z]` model mm on faces (`{"face_near_mm": [x, y, z]}`), since face sketch axes are rarely obvious; the result reports the sketch axes.
-- Every sketch must end `fully_constrained`, except lightening-pocket sketches (leave those undimensioned; regenerate with `plan_lightening_pockets` / `apply_lightening_pockets`).
+- Prefer three-point arcs (`start`, `through`, `end`); a centre arc's `ccw` follows the sketch axes, which can be mirrored relative to the model (the XZ plane's x points along -X).
+- Every sketch must end `fully_constrained`, with two exceptions that stay undimensioned:
+  - Lightening-pocket sketches (regenerate with `plan_lightening_pockets` / `apply_lightening_pockets`).
+  - Data-driven geometry: anything computed by a simulation or fitted to data, such as a simulated ball path or dozens of loft sections. Pass `data_driven: true`, name the sketch after its source (`Sim Ball Path v3`), and tell the user it's data-driven. Dimensioning it would only freeze numbers nobody chose.
 - Dimension from design intent, not from the origin by habit:
   - Mating holes: the spacing between them plus one location from the feature they line up with.
   - goBILDA grid holes: from one anchor hole in multiples of the 8 mm pitch (24 mm between pattern centres).
@@ -39,6 +43,17 @@ Use these first; reach for `run_inventor_script` only when nothing here fits, an
   - Motion-driven geometry: from axle or wheel centres, or from parameters.
   - Use the origin only where the part is modelled around it.
 - If a constraint is refused as redundant, don't force it; read `constraint_errors` / `constraint_notes` and move on.
+
+## Simulate, then build
+
+When geometry is better found by simulation than by hand (a ball trajectory through a transfer, clearance along a path, a funnel wall that has to follow the ball), and code execution is on:
+
+1. Compute it with `run_inventor_script` (or plain Python in a script) and keep the numbers: points along the path, section sizes.
+2. Build from the results with the structured tools: `create_sketch_3d` for the path, `create_sketch` with `data_driven: true` for sections, then `sweep` or `loft`.
+3. Keep the hand-designed parts dimensioned from intent (mounting tabs, holes, plate outlines). Only the computed geometry is exempt.
+4. Prefer a sweep of one section along the computed path, or a loft through a few sections, over many sections where the shape allows it.
+
+Lofts here take sections only (no rails or centerline; Inventor's API refuses them from this server). For a section that changes size along a curve, use `sweep` with a `guide_rail`.
 
 ## Hole patterns
 

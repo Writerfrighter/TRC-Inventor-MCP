@@ -1,17 +1,32 @@
 {
   "name": "inventor-mcp",
   "displayName": "Autodesk Inventor",
-  "version": "0.3.0",
+  "version": "0.4.0",
   "description": "Drive a live Autodesk Inventor session on Windows: parameters, iProperties, assemblies, joints, interference, lightening pockets, export.",
-  "author": { "name": "Noah Fang", "url": "https://github.com/Writerfrighter" },
+  "author": {
+    "name": "Noah Fang",
+    "url": "https://github.com/Writerfrighter"
+  },
   "homepage": "https://github.com/Writerfrighter/TRC-Inventor-MCP",
   "repository": "https://github.com/Writerfrighter/TRC-Inventor-MCP",
   "license": "MIT",
-  "keywords": ["inventor", "autodesk", "cad", "mcp", "frc", "ftc"],
+  "keywords": [
+    "inventor",
+    "autodesk",
+    "cad",
+    "mcp",
+    "frc",
+    "ftc"
+  ],
   "mcpServers": {
     "inventor": {
       "command": "uv",
-      "args": ["run", "--directory", "${CLAUDE_PLUGIN_ROOT}", "inventor-mcp"],
+      "args": [
+        "run",
+        "--directory",
+        "${CLAUDE_PLUGIN_ROOT}",
+        "inventor-mcp"
+      ],
       "env": {
         "UV_PROJECT_ENVIRONMENT": "${CLAUDE_PLUGIN_DATA}/venv",
         "INVENTOR_MCP_ENABLE_SCRIPTING": "${user_config.enable_scripting}",

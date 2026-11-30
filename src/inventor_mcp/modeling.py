@@ -314,12 +314,28 @@ def _add_entity(sk: Any, tg: Any, origin: Any, spec: dict[str, Any]) -> Created:
             d = 2 * spec["radius"]
         c = circles.AddByCenterRadius(_at(sk, tg, origin, spec["center"]), cm(d) / 2)
         return Created("circle", {"self": c}, {"self": _ref_name("circle", circles)})
+    if t == "arc" and "through" in spec:
+        # three-point arc: unambiguous whichever way the sketch axes point
+        a = arcs.AddByThreePoints(
+            _at(sk, tg, origin, spec["start"]), to_sketch_point(sk, tg, spec["through"]),
+            _at(sk, tg, origin, spec["end"]),
+        )
+        return Created("arc", {"self": a}, {"self": _ref_name("arc", arcs)})
     if t == "arc":
         a = arcs.AddByCenterStartEndPoint(
             _at(sk, tg, origin, spec["center"]), _at(sk, tg, origin, spec["start"]),
             _at(sk, tg, origin, spec["end"]), bool(spec.get("ccw", True)),
         )
         return Created("arc", {"self": a}, {"self": _ref_name("arc", arcs)})
+    if t == "spline":
+        pts = spec["points"]
+        if len(pts) < 2:
+            raise InventorError("A spline needs at least 2 fit points.")
+        coll = sk.Application.TransientObjects.CreateObjectCollection()
+        for q in pts:
+            coll.Add(to_sketch_point(sk, tg, q))
+        sp = sk.SketchSplines.Add(coll)
+        return Created("spline", {"self": sp}, {"self": _ref_name("spline", sk.SketchSplines)})
     if t == "point":
         p = points.Add(to_sketch_point(sk, tg, spec["at"]), bool(spec.get("hole_center", False)))
         return Created("point", {"self": p}, {"self": _ref_name("point", points)})
@@ -380,7 +396,7 @@ def _add_entity(sk: Any, tg: Any, origin: Any, spec: dict[str, Any]) -> Created:
         objs = {"side1": s1, "side2": s2, "arc1": arc_a, "arc2": arc_b}
         refs = {"side1": r1, "side2": r2, "arc1": ra, "arc2": rb}
         return Created("slot", objs, refs)
-    raise InventorError(f"Unknown sketch entity type {t!r}. Use line, circle, arc, rectangle, polygon, slot or point.")
+    raise InventorError(f"Unknown sketch entity type {t!r}. Use line, circle, arc, rectangle, polygon, slot, spline or point.")
 
 
 def merge_coincident_points(sk: Any, eps: float = 1e-6) -> int:
@@ -462,7 +478,8 @@ def resolve_ref(sk: Any, ref: str, created: list[Created], origin: Any) -> Any:
         if sub in c.objs and pt:
             return _point_of(c.objs[sub], pt)
         raise InventorError(f"'{ref}': {c.kind} parts are {', '.join(c.objs)}.")
-    colls = {"line": sk.SketchLines, "circle": sk.SketchCircles, "arc": sk.SketchArcs, "point": sk.SketchPoints}
+    colls = {"line": sk.SketchLines, "circle": sk.SketchCircles, "arc": sk.SketchArcs,
+             "spline": sk.SketchSplines, "point": sk.SketchPoints}
     for prefix, coll in colls.items():
         if head.startswith(prefix) and head[len(prefix):].isdigit():
             i = int(head[len(prefix):])
@@ -650,7 +667,7 @@ def sketch_report(app: Any, sk: Any) -> dict[str, Any]:
 def create_sketch(
     app: Any, doc: Any, plane: Any, entities: list[dict[str, Any]],
     constraints: Optional[list[dict[str, Any]]] = None, name: Optional[str] = None,
-    auto_constraints: bool = True,
+    auto_constraints: bool = True, data_driven: bool = False,
 ) -> dict[str, Any]:
     cd = part_definition(doc)
     if not entities:
@@ -677,7 +694,9 @@ def create_sketch(
     notes = [r for r in results if r.get("note")]
     if notes:
         out["constraint_notes"] = notes
-    if out["status"] != "fully_constrained":
+    if data_driven:
+        out["data_driven"] = True  # computed geometry (simulation, fitted data): exempt from dimensioning
+    elif out["status"] != "fully_constrained":
         out["next"] = "Add dimensions/constraints with constrain_sketch until status is fully_constrained (refs: line3, circle1.center, origin, ...)."
     return out
 
@@ -786,6 +805,134 @@ def revolve(
             f = rev.AddByAngle(prof, ax, math.radians(angle_deg), DIRECTIONS[direction], OPERATIONS[operation])
         rename(f, name)
         return feature_report(f)
+
+
+# ---------------------------------------------------------------------------
+# 3D sketches, paths, lofts and sweeps
+# ---------------------------------------------------------------------------
+def find_any_sketch(cd: Any, name: str) -> tuple[Any, bool]:
+    """(sketch, is_3d) by name, 2D sketches first."""
+    sk = safe(lambda: cd.Sketches.Item(name))
+    if sk is not None:
+        return sk, False
+    sk = safe(lambda: cd.Sketches3D.Item(name))
+    if sk is not None:
+        return sk, True
+    names = [s.Name for s in items(cd.Sketches)] + [s.Name for s in items(cd.Sketches3D)]
+    raise InventorError(f"No sketch named '{name}'. Sketches: {', '.join(names)}")
+
+
+def _first_curve(sk: Any, is_3d: bool) -> Any:
+    colls = (("SketchSplines3D", "SketchArcs3D", "SketchLines3D") if is_3d
+             else ("SketchSplines", "SketchArcs", "SketchLines"))
+    for coll_name in colls:
+        coll = safe(lambda: getattr(sk, coll_name))
+        if coll is None:
+            continue
+        for c in items(coll):
+            if not safe(lambda: bool(c.Reference), False) and not safe(lambda: bool(c.Construction), False):
+                return c
+    raise InventorError(f"Sketch '{sk.Name}' has no line, arc or spline to use as a path.")
+
+
+def make_path(cd: Any, spec: Any) -> Any:
+    """A sweep/loft path from a sketch: 'Ball Path' (its first curve; connected curves are
+    chained automatically) or {'sketch': 'Ball Path', 'entity': 'spline1'}."""
+    if isinstance(spec, str):
+        spec = {"sketch": spec}
+    sk, is_3d = find_any_sketch(cd, spec["sketch"])
+    ref = spec.get("entity")
+    if ref is None:
+        curve = _first_curve(sk, is_3d)
+    elif is_3d:
+        head = ref.rstrip("0123456789")
+        idx = int(ref[len(head):])
+        coll = {"line": "SketchLines3D", "arc": "SketchArcs3D", "spline": "SketchSplines3D"}.get(head)
+        if coll is None:
+            raise InventorError(f"In a 3D sketch use line<N>, arc<N> or spline<N>, not '{ref}'.")
+        curve = getattr(sk, coll).Item(idx)
+    else:
+        curve = resolve_ref(sk, ref, [], None)
+    return cd.Features.SweepFeatures.CreatePath(curve)
+
+
+def _section_profile(app: Any, cd: Any, section: Any) -> Any:
+    if isinstance(section, str):
+        section = {"sketch": section}
+    sk = sketch_by_name(cd, section["sketch"])
+    return _profile(app, sk, section.get("profile_entities"))
+
+
+def loft(
+    app: Any, doc: Any, sections: list[Any], operation: str = "join", closed: bool = False,
+    name: Optional[str] = None,
+) -> dict[str, Any]:
+    """Loft through 2+ closed section profiles, in order. Rails and centerlines aren't
+    offered: Inventor 2027's API rejects them from this server (LoftRails.Add answers
+    E_INVALIDARG), so shape the transition with more sections or use sweep with a
+    guide_rail."""
+    cd = part_definition(doc)
+    if len(sections) < 2:
+        raise InventorError("A loft needs at least 2 sections (sketch names, in order).")
+    with transaction(app, doc, "MCP loft"):
+        profiles = object_collection(app, [_section_profile(app, cd, s) for s in sections])
+        lf = cd.Features.LoftFeatures
+        d = lf.CreateLoftDefinition(profiles, OPERATIONS[operation])
+        if closed:
+            d.Closed = True
+        f = lf.Add(d)
+        rename(f, name)
+    out = feature_report(f)
+    out["sections"] = len(sections)
+    return out
+
+
+def sweep(
+    app: Any, doc: Any, profile_sketch: str, path: Any, operation: str = "join",
+    guide_rail: Any = None, taper_deg: Optional[float] = None,
+    profile_entities: Optional[list[str]] = None, name: Optional[str] = None,
+) -> dict[str, Any]:
+    cd = part_definition(doc)
+    with transaction(app, doc, "MCP sweep"):
+        prof = _profile(app, sketch_by_name(cd, profile_sketch), profile_entities)
+        pth = make_path(cd, path)
+        sf = cd.Features.SweepFeatures
+        if guide_rail is not None:
+            f = sf.AddUsingPathAndGuideRail(prof, pth, make_path(cd, guide_rail), OPERATIONS[operation], 59393)  # kXYProfileScaling
+        else:
+            d = sf.CreateSweepDefinition(104449, prof, pth, OPERATIONS[operation])  # kPathSweepType
+            if taper_deg:
+                d.TaperAngle = f"{taper_deg} deg"
+            f = sf.Add(d)
+        rename(f, name)
+    return feature_report(f)
+
+
+def create_sketch_3d(
+    app: Any, doc: Any, points_mm: list[list[float]], kind: str = "spline",
+    name: Optional[str] = None,
+) -> dict[str, Any]:
+    """A 3D sketch through model-space points (e.g. a simulated ball path): one spline
+    through all of them, or a polyline. Data-driven, so it isn't dimensioned."""
+    cd = part_definition(doc)
+    if len(points_mm) < 2:
+        raise InventorError("Give at least 2 points.")
+    tg = app.TransientGeometry
+    pts = [tg.CreatePoint(cm(p[0]), cm(p[1]), cm(p[2])) for p in points_mm]
+    with transaction(app, doc, "MCP create_sketch_3d"):
+        sk = cd.Sketches3D.Add()
+        rename(sk, name)
+        if kind == "spline":
+            sk.SketchSplines3D.Add(object_collection(app, pts))
+        elif kind == "polyline":
+            prev = None
+            for a, b in zip(pts, pts[1:]):
+                ln = sk.SketchLines3D.AddByTwoPoints(prev if prev is not None else a, b)
+                prev = ln.EndSketchPoint
+        else:
+            raise InventorError("kind must be spline or polyline.")
+    return {"sketch": sk.Name, "kind": kind, "points": len(pts), "data_driven": True,
+            "use_as": f"path/rail '{sk.Name}' in sweep or loft"}
 
 
 # ---------------------------------------------------------------------------
