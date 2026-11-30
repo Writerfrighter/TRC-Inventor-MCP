@@ -24,7 +24,7 @@ import tempfile
 import time
 import traceback
 import uuid
-from typing import Any, Literal, Optional
+from typing import Any, Literal, Optional, Union
 
 try:  # MCP Python SDK 2.x
     from mcp.server.mcpserver import Image, MCPServer as _Server
@@ -39,7 +39,7 @@ except ImportError:  # SDK 1.x
 
 from contextlib import asynccontextmanager, contextmanager
 
-from . import adsk_proxy, joints
+from . import adsk_proxy, joints, modeling
 from ._env import env_flag
 from .com_bridge import InventorBridge, InventorError, early_bound, unwrap
 
@@ -103,7 +103,10 @@ mcp = _Server(
     lifespan=_lifespan,
     instructions=(
         "Tools for a live Autodesk Inventor session. Units: mm, degrees, kg. "
-        "Start with inventor_status or list_documents. Use capture_view to see the "
+        "Start with inventor_status or list_documents. For modeling, use the structured tools "
+        "(create_sketch, constrain_sketch, extrude, revolve, add_holes, patterns, mirror_features, "
+        "fillet_edges, chamfer_edges, add_face_constraint, measure, export_parts, create_drawing) "
+        "before reaching for scripts. Use capture_view to see the "
         "model after changes. Parameter edits are the safest way to change "
         "geometry; prefer them over rebuilding features. Occurrence names look "
         "like 'Part:1'; use '/' to reach into sub-assemblies. To lighten a flat "
@@ -295,25 +298,37 @@ def find_document(app: Any, document: Optional[str]) -> Any:
             raise InventorError("No document is open in Inventor.")
         return doc
     key = document.strip().lower().replace("/", "\\")
-    candidates = []
-    for doc in items(app.Documents):
-        full = (doc.FullFileName or "").lower()
-        names = {
-            full,
-            os.path.basename(full),
-            os.path.splitext(os.path.basename(full))[0],
-            (doc.DisplayName or "").lower(),
-        }
-        if key in names:
-            return doc
-        if ("\\" in key and full.endswith(key)) or ("\\" not in key and key in os.path.basename(full)):
-            candidates.append(doc)
+    visible = list(items(app.Documents.VisibleDocuments))
+    seen = {(d.FullFileName or "").lower() + "|" + (d.DisplayName or "").lower() for d in visible}
+    hidden = [d for d in items(app.Documents)
+              if (d.FullFileName or "").lower() + "|" + (d.DisplayName or "").lower() not in seen]
+    docs = visible + hidden  # open windows win over parts loaded behind an assembly/drawing
+
+    def full(d):
+        return (d.FullFileName or "").lower()
+
+    # Most specific first: full path, then the document's own name, then file name / stem.
+    tests = (
+        lambda d: full(d) == key,
+        lambda d: (d.DisplayName or "").lower() == key,
+        lambda d: key in (os.path.basename(full(d)), os.path.splitext(os.path.basename(full(d)))[0]),
+    )
+    for test in tests:
+        hits = [d for d in docs if test(d)]
+        if hits:
+            if len(hits) > 1 and hits[0] not in visible:
+                raise InventorError(
+                    f"'{document}' matches several documents: " + ", ".join(d.FullFileName or d.DisplayName for d in hits)
+                )
+            return hits[0]
+    candidates = [d for d in docs if ("\\" in key and full(d).endswith(key))
+                  or ("\\" not in key and key in os.path.basename(full(d)))]
     if len(candidates) == 1:
         return candidates[0]
     if candidates:
         raise InventorError(
             f"'{document}' matches several open documents: "
-            + ", ".join(d.FullFileName for d in candidates)
+            + ", ".join(d.FullFileName or d.DisplayName for d in candidates)
         )
     raise InventorError(
         f"No open document matches '{document}'. Use list_documents or open_document."
@@ -1492,6 +1507,246 @@ def export_document(app, path: str, document: Optional[str] = None):
     if not os.path.exists(path) or (before is not None and os.path.getmtime(path) == before):
         raise InventorError(f"Inventor reported success but {path} was not written.")
     return {"exported": path, "bytes": os.path.getsize(path)}
+
+
+# ---------------------------------------------------------------------------
+# structured modeling tools (modeling.py): what scripts used to do, without code
+# ---------------------------------------------------------------------------
+PlaneRef = Union[str, dict[str, Any]]
+AxisRef = Union[str, dict[str, Any]]
+
+
+def _edit_part(app, part):
+    """The part to edit, opened in its own window (like editing in the UI)."""
+    return open_for_edit(app, resolve_document(app, part, (K_PART,)))
+
+
+@inventor_tool
+def create_sketch(
+    app,
+    plane: PlaneRef,
+    entities: list[dict[str, Any]],
+    constraints: Optional[list[dict[str, Any]]] = None,
+    name: Optional[str] = None,
+    auto_constraints: bool = True,
+    part: Optional[str] = None,
+):
+    """Create a sketch from geometry data (no code). All mm.
+plane: 'XY'|'XZ'|'YZ', a work plane name, {'face_near_mm': [x,y,z]} (planar face nearest that model point), or {'offset_from': 'XY', 'offset_mm': 20} (adds a work plane).
+entities (draw at the real coordinates; points are [x,y] sketch mm or [x,y,z] model mm, which is easiest on faces):
+ {'type':'line','start':p,'end':p} | {'type':'circle','center':p,'diameter':d} | {'type':'arc','center':p,'start':p,'end':p,'ccw':true} | {'type':'rectangle','corner':p,'opposite':p} or {'type':'rectangle','center':p,'width':w,'height':h} | {'type':'polygon','points':[p,...]} (closed) | {'type':'slot','start':p,'end':p,'width':w} | {'type':'point','at':p}.
+Coincident endpoints are joined automatically; geometry at the origin is built on the projected origin point. auto_constraints adds horizontal/vertical to axis-aligned lines and tangency to slots.
+constraints (refs: 'origin', 'e0' = first input entity, 'e0.start'/'.end'/'.center', rectangle 'e0.bottom'/'top'/'left'/'right' and corners 'e0.bottom_left'..., slot 'e1.c1'/'e1.c2'; or Inventor numbering 'line3', 'circle1.center', 'arc2'):
+ {'type':'distance','a':ref,'b':ref,'orientation':'horizontal'|'vertical'|'aligned','value'?} | {'type':'length','entity':line} | {'type':'diameter'|'radius','entity':circle_or_arc} | {'type':'angle','a':line,'b':line} | {'type':'horizontal'|'vertical','entity':line} | {'type':'parallel'|'perpendicular'|'collinear'|'equal'|'tangent'|'concentric'|'coincident'|'midpoint'|'horizontal_align'|'vertical_align','a':ref,'b':ref}.
+'value' is a number (mm/deg) or an expression with units ('6 in', '3 * 8 mm', 'Pitch * 2'); omit it to keep the drawn size. Dimension from design intent (mating holes from each other plus one location; goBILDA holes in 8 mm pitch multiples; the origin only where it means something). Returns status (aim for fully_constrained), entity refs and the sketch axes in model space. part: part name/path or occurrence; default active document."""
+    doc = _edit_part(app, part)
+    return modeling.create_sketch(app, doc, plane, entities, constraints, name, auto_constraints)
+
+
+@inventor_tool
+def constrain_sketch(app, sketch: str, constraints: list[dict[str, Any]], part: Optional[str] = None):
+    """Add dimensions/geometric constraints to an existing sketch, same spec as create_sketch's constraints, with refs 'origin', 'line3', 'circle1.center', 'arc2.start', 'point4' (see describe_sketch). Reports constraint status; failed items are listed and the rest are kept."""
+    doc = _edit_part(app, part)
+    return modeling.constrain_sketch(app, doc, sketch, constraints)
+
+
+@inventor_tool(retry=True)
+def describe_sketch(app, sketch: str, part: Optional[str] = None):
+    """Every entity of a sketch with its ref (line3, circle1, arc2, point4), coordinates in sketch mm, projected/construction flags, its dimensions and constraint status. Changes nothing."""
+    doc = resolve_document(app, part, (K_PART,))
+    return modeling.describe_sketch(app, doc, sketch)
+
+
+@inventor_tool
+def extrude(
+    app,
+    sketch: str,
+    distance_mm: Optional[Union[float, str]] = None,
+    through_all: bool = False,
+    direction: Literal["positive", "negative", "symmetric"] = "positive",
+    operation: Literal["join", "cut", "intersect", "new_body"] = "join",
+    profile_entities: Optional[list[str]] = None,
+    taper_deg: Optional[float] = None,
+    name: Optional[str] = None,
+    part: Optional[str] = None,
+):
+    """Extrude a sketch's closed profiles (all of them, or the region bounded by profile_entities refs such as ['line1','line2','arc1','line3']) by distance_mm (a number in mm, or a string with a unit such as '1/4 in') or through_all. direction is relative to the sketch normal; check the result with capture_view or get_physical_properties."""
+    doc = _edit_part(app, part)
+    return modeling.extrude(app, doc, sketch, distance_mm, through_all, direction, operation, profile_entities, taper_deg, name)
+
+
+@inventor_tool
+def revolve(
+    app,
+    sketch: str,
+    axis: AxisRef,
+    angle_deg: Optional[float] = None,
+    direction: Literal["positive", "negative", "symmetric"] = "positive",
+    operation: Literal["join", "cut", "intersect", "new_body"] = "join",
+    profile_entities: Optional[list[str]] = None,
+    name: Optional[str] = None,
+    part: Optional[str] = None,
+):
+    """Revolve a sketch profile about an axis: 'X'|'Y'|'Z', a work axis name, a line in the sketch ('line2'), or {'edge_near_mm': [x,y,z]}. Full 360 unless angle_deg is given."""
+    doc = _edit_part(app, part)
+    return modeling.revolve(app, doc, sketch, axis, angle_deg, direction, operation, profile_entities, name)
+
+
+@inventor_tool
+def add_holes(
+    app,
+    plane: PlaneRef,
+    diameter_mm: Optional[Union[float, str]] = None,
+    points_mm: Optional[list[list[float]]] = None,
+    grid: Optional[dict[str, Any]] = None,
+    through_all: bool = True,
+    depth_mm: Optional[Union[float, str]] = None,
+    direction: Optional[Literal["positive", "negative"]] = None,
+    counterbore: Optional[dict[str, Any]] = None,
+    countersink: Optional[dict[str, Any]] = None,
+    tapped: Optional[dict[str, Any]] = None,
+    flat_bottom: bool = False,
+    name: Optional[str] = None,
+    part: Optional[str] = None,
+):
+    """Hole feature at points on a plane or face (same plane forms as create_sketch; {'face_near_mm': [x,y,z]} for a face). Points: points_mm ([x,y] sketch mm or [x,y,z] model mm) and/or grid {'anchor_mm': p, 'pitch': '0.5 in' or 8, 'cells': [[0,0],[3,0],[0,2]]} (cell offsets in pitch multiples from the anchor; dimensions become '3 * 0.5 in' / '3 * 8 mm' expressions). goBILDA: pitch 8 (mm). FRC tube/plate patterns: pitch '0.5 in' or '1 in'.
+Lengths (diameter_mm, depth_mm, counterbore/countersink sizes, pitch) are numbers in mm or strings with a unit ('0.201 in', '1/4 in', '12.7 mm'); the feature keeps the unit you give.
+Types: plain (diameter_mm), counterbore {'diameter','depth'}, countersink {'diameter','angle_deg'}, tapped {'designation': 'M4x0.7'} (metric) or {'designation': '10-32 UNF', 'thread_type': 'ANSI Unified Screw Threads', 'class': '2B'} (inch), optional 'thread_depth_mm'. Extent: through_all (default) or depth_mm. The placement sketch is fully dimensioned (first hole from the origin, the rest from the first). Direction is found automatically (it tries the other way if the first cuts nothing) unless given."""
+    doc = _edit_part(app, part)
+    return modeling.add_holes(app, doc, plane, diameter_mm, points_mm, grid, depth_mm, through_all,
+                              direction, counterbore, countersink, tapped, flat_bottom, name)
+
+
+@inventor_tool
+def rectangular_pattern(
+    app,
+    features: list[str],
+    x_axis: AxisRef,
+    x_count: int,
+    x_spacing_mm: float,
+    y_axis: Optional[AxisRef] = None,
+    y_count: int = 1,
+    y_spacing_mm: float = 0.0,
+    x_reverse: bool = False,
+    y_reverse: bool = False,
+    name: Optional[str] = None,
+    part: Optional[str] = None,
+):
+    """Pattern features (by name, see list_features) in one or two directions. Axes: 'X'|'Y'|'Z', a work axis name, or {'edge_near_mm': [x,y,z]}. Spacing is centre to centre."""
+    doc = _edit_part(app, part)
+    return modeling.rectangular_pattern(app, doc, features, x_axis, x_count, x_spacing_mm, y_axis, y_count,
+                                        y_spacing_mm, x_reverse, y_reverse, name)
+
+
+@inventor_tool
+def circular_pattern(
+    app,
+    features: list[str],
+    axis: AxisRef,
+    count: int,
+    angle_deg: float = 360.0,
+    reverse: bool = False,
+    name: Optional[str] = None,
+    part: Optional[str] = None,
+):
+    """Pattern features around an axis ('X'|'Y'|'Z', a work axis name, {'edge_near_mm': p} or {'cylinder_near_mm': p}); count copies fitted within angle_deg."""
+    doc = _edit_part(app, part)
+    return modeling.circular_pattern(app, doc, features, axis, count, angle_deg, reverse, name)
+
+
+@inventor_tool
+def mirror_features(app, features: list[str], plane: PlaneRef, name: Optional[str] = None, part: Optional[str] = None):
+    """Mirror features (by name) across 'XY'|'XZ'|'YZ', a work plane, or a planar face {'face_near_mm': p}."""
+    doc = _edit_part(app, part)
+    return modeling.mirror_features(app, doc, features, plane, name)
+
+
+@inventor_tool
+def fillet_edges(
+    app,
+    edges_near_mm: list[list[float]],
+    radius_mm: float,
+    tolerance_mm: float = 2.0,
+    name: Optional[str] = None,
+    part: Optional[str] = None,
+):
+    """Fillet specific edges, each picked by an approximate point on it ([x,y,z] part mm; get points from get_selection, find_geometry or the model's dimensions). One fillet feature."""
+    doc = _edit_part(app, part)
+    return modeling.fillet_edges(app, doc, edges_near_mm, radius_mm, tolerance_mm, name)
+
+
+@inventor_tool
+def chamfer_edges(
+    app,
+    edges_near_mm: list[list[float]],
+    distance_mm: float,
+    tolerance_mm: float = 2.0,
+    name: Optional[str] = None,
+    part: Optional[str] = None,
+):
+    """Equal-distance chamfer on specific edges, each picked by an approximate point on it ([x,y,z] part mm)."""
+    doc = _edit_part(app, part)
+    return modeling.chamfer_edges(app, doc, edges_near_mm, distance_mm, tolerance_mm, name)
+
+
+@inventor_tool
+def add_face_constraint(
+    app,
+    kind: Literal["mate", "flush", "angle", "axis_mate", "insert"],
+    occurrence_one: Optional[str] = None,
+    near_one_mm: Optional[list[float]] = None,
+    occurrence_two: Optional[str] = None,
+    near_two_mm: Optional[list[float]] = None,
+    offset_mm: float = 0.0,
+    angle_deg: float = 0.0,
+    opposed: bool = True,
+    tolerance_mm: float = 5.0,
+    name: Optional[str] = None,
+    document: Optional[str] = None,
+):
+    """Assembly constraint on real geometry: mate/flush/angle between planar faces, axis_mate between cylindrical faces (coaxial), insert between circular edges (coaxial + faces touching; opposed flips one part). Pick each with an occurrence path and an approximate point in assembly mm, or omit occurrences to use the two items selected in Inventor. Occurrence ONE moves. Use list_constraints/edit_constraint to adjust."""
+    doc = require(find_document(app, document), K_ASSEMBLY)
+    return modeling.add_face_constraint(app, doc, find_occurrence, kind, occurrence_one, near_one_mm,
+                                        occurrence_two, near_two_mm, offset_mm, angle_deg, opposed,
+                                        tolerance_mm, name)
+
+
+@inventor_tool(retry=True)
+def measure(app, a: dict[str, Any], b: dict[str, Any], document: Optional[str] = None):
+    """Minimum distance between two targets (plus the angle when both are planes/lines). Each target is {'point_mm': [x,y,z]}, {'origin': 'XY'|'XZ'|'YZ'|'X'|'Y'|'Z'|'point', 'occurrence'?} or {'near_mm': [x,y,z], 'pick': 'face'|'plane'|'cylinder'|'edge'|'circle', 'occurrence': 'Part:1' (assemblies only), 'tolerance_mm'?}. Coordinates are document mm (assembly mm in an assembly). Changes nothing."""
+    doc = find_document(app, document)
+    return modeling.measure(app, doc, find_occurrence, a, b)
+
+
+@inventor_tool
+def export_parts(
+    app,
+    folder: str,
+    format: Literal["step", "stl", "iges", "sat", "dxf_flat"] = "step",
+    name_by: Literal["file", "part_number"] = "file",
+    overwrite: bool = False,
+    include_suppressed: bool = False,
+    document: Optional[str] = None,
+):
+    """Export every distinct part used by an assembly (any depth) into a folder, one file each. dxf_flat writes sheet-metal flat patterns for a laser/router vendor (other parts are skipped; a missing flat pattern is created in memory, not saved). Existing files are skipped unless overwrite=true."""
+    doc = require(find_document(app, document), K_ASSEMBLY)
+    return modeling.export_parts(app, doc, folder, format, name_by, overwrite, include_suppressed)
+
+
+@inventor_tool
+def create_drawing(
+    app,
+    model: Optional[str] = None,
+    views: Optional[list[Literal["top", "right", "iso"]]] = None,
+    base: Literal["front", "top", "right", "back", "bottom", "left", "iso_top_right", "iso_top_left"] = "front",
+    scale: Optional[float] = None,
+    style: Literal["hidden_lines", "visible_lines", "shaded"] = "hidden_lines",
+    template: Optional[str] = None,
+    pdf_path: Optional[str] = None,
+):
+    """New drawing of a saved part or assembly (model: name/path; default the active document): a base view plus projected views (default top, right, iso), scaled to fit the sheet. Optionally exports a PDF. The drawing stays unsaved; save it with save_document(save_as=...)."""
+    model_doc = resolve_document(app, model, (K_PART, K_ASSEMBLY))
+    return modeling.create_drawing(app, model_doc, views, base, scale, style, template, pdf_path)
 
 
 # ---------------------------------------------------------------------------

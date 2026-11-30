@@ -1,0 +1,59 @@
+---
+name: inventor-modeling
+description: How to model, constrain and export in a live Autodesk Inventor session through the inventor MCP tools. Use when the user asks to sketch, extrude, add holes (goBILDA 8 mm grid, FRC 0.5 in / 1 in patterns, tapped holes), fillet, pattern, constrain parts in an assembly, measure, export STEP/DXF, or make a drawing in Inventor.
+---
+
+# Modeling in Inventor with the inventor tools
+
+The inventor MCP server drives the user's running Inventor. Work in small, checked steps: every change lands in their real model.
+
+## Start
+
+1. Call `inventor_status`, then `list_documents`. Note any document with unsaved changes (`dirty`) and leave it alone unless the user asked to edit it.
+2. Before editing a part inside an assembly, read the assembly with `get_assembly_tree` and work on the part by occurrence path (`Turret:1/Plate:1`) or file name.
+3. Units are mm, degrees and kg unless a length string carries its own unit (`"0.5 in"`). Match the user's units: FRC parts are usually inch, goBILDA/FTC parts metric.
+
+## Build with the structured tools, not scripts
+
+Use these first; reach for `run_inventor_script` only when nothing here fits, and only if code execution is turned on.
+
+| Job | Tool |
+|---|---|
+| Sketch geometry | `create_sketch`, then `constrain_sketch` until `fully_constrained`; `describe_sketch` to see refs |
+| Solid features | `extrude`, `revolve` (by sketch name) |
+| Holes | `add_holes` (plain, counterbore, countersink, tapped; points or a grid) |
+| Repeat / mirror | `rectangular_pattern`, `circular_pattern`, `mirror_features` |
+| Edges | `fillet_edges`, `chamfer_edges` (edges picked by a point on them) |
+| Assembly | `add_face_constraint` (mate, flush, angle, axis_mate, insert), `add_joint`, `add_origin_constraint` |
+| Check | `measure`, `get_physical_properties`, `check_interference`, `capture_view` |
+| Output | `export_parts` (STEP/STL, sheet-metal DXF), `export_document`, `create_drawing` |
+
+## Sketch rules
+
+- Draw at the real coordinates. Give points as `[x, y, z]` model mm on faces (`{"face_near_mm": [x, y, z]}`), since face sketch axes are rarely obvious; the result reports the sketch axes.
+- Every sketch must end `fully_constrained`, except lightening-pocket sketches (leave those undimensioned; regenerate with `plan_lightening_pockets` / `apply_lightening_pockets`).
+- Dimension from design intent, not from the origin by habit:
+  - Mating holes: the spacing between them plus one location from the feature they line up with.
+  - goBILDA grid holes: from one anchor hole in multiples of the 8 mm pitch (24 mm between pattern centres).
+  - FRC tube and plate holes: 0.5 in or 1 in pitch from an anchor hole or the tube end.
+  - Motion-driven geometry: from axle or wheel centres, or from parameters.
+  - Use the origin only where the part is modelled around it.
+- If a constraint is refused as redundant, don't force it; read `constraint_errors` / `constraint_notes` and move on.
+
+## Hole patterns
+
+- goBILDA: `grid: {"anchor_mm": p, "pitch": 8, "cells": [[0,0],[3,0]]}`, typically 4 mm clearance holes.
+- FRC: `grid: {"anchor_mm": p, "pitch": "0.5 in", ...}`; `#10` clearance is `"0.201 in"`, `1/4"` clearance `"0.257 in"`.
+- Tapped: `{"designation": "M4x0.7"}` or `{"designation": "10-32 UNF", "thread_type": "ANSI Unified Screw Threads", "class": "2B"}`.
+- The drill direction is found automatically; check the reported `health` is `ok` and that mass went down.
+
+## Verify every step
+
+After each modifying call: check `health` (`ok`), then confirm with `get_physical_properties` (mass/volume changed as expected) or `capture_view`. If a feature reports a problem, stop and look before adding more on top.
+
+## Safety
+
+- After any COM exception, stop. Inspect with a read-only call and tell the user before retrying; never retry the same goal with a riskier call.
+- If a tool answers `still_running`, call `job_result` with the job id; never re-run the tool.
+- Nothing is saved unless `save_document` is called. Don't save or close the user's documents without asking; `close_document` refuses to drop unsaved changes unless told to.
+- Exports write files; use the folder the user names and don't overwrite unless they agree.

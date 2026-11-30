@@ -5,3 +5,10 @@ backups/
 *.bak*
 .git/
 .github/
+dist/
+scripts/
+skills/
+.agents/
+.claude-plugin/
+plugin.json
+mcp.json

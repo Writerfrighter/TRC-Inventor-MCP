@@ -25,6 +25,13 @@
     "type": "uv",
     "entry_point": "src/mcpb_entry.py",
     "mcp_config": {
+      "command": "uv",
+      "args": [
+        "run",
+        "--directory",
+        "${__dirname}",
+        "inventor-mcp"
+      ],
       "env": {
         "INVENTOR_MCP_ENABLE_SCRIPTING": "${user_config.enable_scripting}",
         "INVENTOR_MCP_LAUNCH": "${user_config.launch_inventor}"
@@ -43,7 +50,8 @@
       "type": "boolean",
       "title": "Start Inventor if it isn't running",
       "default": true,
-      "required": false
+      "required": false,
+      "description": "When off, tools fail with a message until you start Inventor yourself."
     }
   },
   "tools_generated": true,

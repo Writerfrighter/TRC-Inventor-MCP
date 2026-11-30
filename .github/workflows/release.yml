@@ -22,7 +22,12 @@ jobs:
         run: |
           npx -y @anthropic-ai/mcpb validate manifest.json
           npx -y @anthropic-ai/mcpb pack . "inventor-mcp-${TAG}.mcpb"
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Build the Claude plugin and the ChatGPT plugin
+        run: python scripts/package.py plugin chatgpt
       - name: Attach to the GitHub release
         run: |
           gh release view "$TAG" >/dev/null 2>&1 || gh release create "$TAG" --title "$TAG" --notes "See CHANGELOG.md"
-          gh release upload "$TAG" "inventor-mcp-${TAG}.mcpb" --clobber
+          gh release upload "$TAG" "inventor-mcp-${TAG}.mcpb" dist/*.plugin dist/*-chatgpt.zip --clobber

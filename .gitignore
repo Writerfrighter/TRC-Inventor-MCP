@@ -8,3 +8,5 @@ dist/
 .mcpb-cache/
 backups/
 *.bak*
+*.plugin
+*-chatgpt.zip
