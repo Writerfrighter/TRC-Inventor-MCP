@@ -1,0 +1,11 @@
+{
+  "name": "inventor-mcp",
+  "owner": { "name": "Noah Fang", "url": "https://github.com/Writerfrighter" },
+  "plugins": [
+    {
+      "name": "inventor-mcp",
+      "source": "./",
+      "description": "Drive a live Autodesk Inventor session on Windows."
+    }
+  ]
+}

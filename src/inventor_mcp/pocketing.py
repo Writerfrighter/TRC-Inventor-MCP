@@ -1,0 +1,1262 @@
+"""Lightening pockets for flat plates.
+
+Two halves:
+  * pure geometry (shapely, millimetres, in the 2D space of a sketch on the plate's face)
+  * Inventor plumbing (COM, centimetres)
+
+How a pocket is built, and why:
+  1. A triangular lattice is laid over the plate. Each cell is shrunk by half a web so
+     neighbouring pockets are separated by one web width.
+  2. Cells are clipped to the "allowed region": the plate inset by an edge margin, minus
+     keep-out circles around holes (a wider one around big openings such as a turret
+     bearing track), minus "spokes" that tie each hole into nearby lattice nodes so no
+     hole is left hanging on a thin neck.
+  3. The clipped shape is eroded by the corner radius and dilated back with *mitre*
+     joins. That removes slivers and spikes a cutter couldn't reach, and leaves sharp
+     corners that are guaranteed to accept a fillet of that radius.
+  4. Inventor gets the sharp outline (lines + exact keep-out arcs), cuts it through, and
+     a real 3D fillet feature rounds the vertical pocket corners. Corners stay editable
+     in Inventor instead of being baked into the sketch.
+
+Lessons baked in from doing this by hand:
+  * SurfaceTypeEnum.kPlaneSurface is 5890 (5891 is a cylinder).
+  * Chaining sketch entities through existing SketchPoints lets Inventor's solver drag
+    geometry around (radii changed by millimetres). Every entity is created from plain
+    coordinates; Inventor adds the coincident constraints itself.
+  * Arcs are only recovered for circles we know are there (keep-outs); a generic
+    circle fit turns long straight edges into huge arcs with a coin-flip direction.
+  * Arc direction comes from the run's own midpoint, never from summed turning.
+  * Inventor stores clockwise arcs reversed (start/end swapped). Harmless, but don't
+    compare endpoints positionally.
+"""
+
+import io
+import math
+import time
+import uuid
+from dataclasses import asdict, dataclass, field
+from typing import Any, Optional
+
+try:
+    from shapely import affinity
+    from shapely.geometry import LineString, Point, Polygon
+    from shapely.geometry.polygon import orient
+    from shapely.ops import polygonize, unary_union
+    from shapely.prepared import prep
+except ImportError as _exc:  # pragma: no cover - reported by the tool
+    _SHAPELY_ERROR = _exc
+else:
+    _SHAPELY_ERROR = None
+
+PLANE_SURFACE = 5890      # SurfaceTypeEnum.kPlaneSurface
+K_CUT = 20482             # PartFeatureOperationEnum.kCutOperation
+K_SYMMETRIC = 20995       # PartFeatureExtentDirectionEnum.kSymmetricExtentDirection
+HEALTH_OK = 11778         # HealthStatusEnum.kUpToDateHealth
+
+POCKET_FEATURE = "Lightening Pockets"
+FILLET_FEATURE = "Pocket Fillets"
+POCKET_SKETCH = "Lightening Pockets Sketch"
+
+PLANS: dict[str, dict[str, Any]] = {}
+
+
+def require_shapely() -> None:
+    if _SHAPELY_ERROR is not None:
+        raise RuntimeError(
+            "Pocketing needs shapely (pip install shapely numpy into the server's venv): "
+            f"{_SHAPELY_ERROR}"
+        )
+
+
+def items(c):
+    for i in range(1, c.Count + 1):
+        yield c.Item(i)
+
+
+@dataclass
+class PocketSettings:
+    web: float = 6.0                 # material between pockets
+    edge_margin: float = 6.0         # material along the outer edge
+    hole_margin: float = 8.0         # material around ordinary holes
+    opening_margin: float = 15.0     # material around big openings (bearing tracks etc.)
+    opening_area: float = 5000.0     # mm^2: holes larger than this count as openings
+    corner_radius: float = 3.2       # pocket corner fillet (1/8" bit = 1.59 mm min)
+    min_width: float = 12.0          # drop pockets narrower than this
+    min_area: float = 200.0          # drop pockets smaller than this (mm^2)
+    style: str = "uniform"           # "uniform": pockets trimmed straight around holes
+                                     # "spokes": pockets wrap holes, holes tied in by spokes
+    support_holes: bool = True       # (spokes style) tie holes into the truss with spokes
+    spokes_per_hole: int = 3
+    cell_sizes: Optional[list] = None
+    angles: Optional[list] = None    # truss rotations to try (deg); default 0 and 30
+    pocket_penalty: float = 25.0     # prefer fewer, larger pockets (mm^2 per pocket)
+
+
+# =============================================================================
+# geometry
+# =============================================================================
+def _parts(g):
+    if g is None or g.is_empty:
+        return []
+    if g.geom_type == "Polygon":
+        return [g]
+    return [x for x in getattr(g, "geoms", []) if x.geom_type == "Polygon" and not x.is_empty]
+
+
+def as_circle(poly, tol: float = 0.02):
+    """(cx, cy, r) if the polygon is a circle, else None."""
+    c = poly.centroid
+    d = [math.hypot(x - c.x, y - c.y) for x, y in poly.exterior.coords]
+    if len(d) > 16 and max(d) - min(d) < tol:
+        return (c.x, c.y, sum(d) / len(d))
+    return None
+
+
+class Row(tuple):
+    """Keep-out for a line of 3+ equal holes: (hull polygon, unit normal of the row)."""
+    __slots__ = ()
+
+    def __new__(cls, geom, normal):
+        return super().__new__(cls, (geom, normal))
+
+    geom = property(lambda self: self[0])
+    normal = property(lambda self: self[1])
+
+
+def group_rows(circles, tol=0.05, min_count=3, max_gap=12.0):
+    """Split keep-out circles into rows of >= min_count equal, collinear, closely spaced
+    circles (returned as Row hulls) and the remaining single circles. Holes count as one
+    row only while the gap between neighbouring keep-outs is too small for a pocket."""
+    left = list(range(len(circles)))
+    rows = []
+    while True:
+        best = None
+        for a in left:
+            for b in left:
+                if b <= a:
+                    continue
+                (x1, y1, r1), (x2, y2, r2) = circles[a], circles[b]
+                if abs(r1 - r2) > 0.01:
+                    continue
+                L = math.hypot(x2 - x1, y2 - y1)
+                if L < 1e-6:
+                    continue
+                dx, dy = (x2 - x1) / L, (y2 - y1) / L
+                on_line = [k for k in left if abs(circles[k][2] - r1) <= 0.01 and
+                           abs((circles[k][0] - x1) * dy - (circles[k][1] - y1) * dx) < tol]
+                on_line.sort(key=lambda k: (circles[k][0] - x1) * dx + (circles[k][1] - y1) * dy)
+                runs, run = [], [on_line[0]]
+                for prev, cur in zip(on_line, on_line[1:]):
+                    gap = math.hypot(circles[cur][0] - circles[prev][0], circles[cur][1] - circles[prev][1]) - 2 * r1
+                    if gap <= max_gap:
+                        run.append(cur)
+                    else:
+                        runs.append(run); run = [cur]
+                runs.append(run)
+                for members in runs:
+                    if len(members) >= min_count and (best is None or len(members) > len(best[0])):
+                        best = (members, (-dy, dx))
+        if not best:
+            break
+        members, n = best
+        hull = unary_union([Point(circles[k][0], circles[k][1]).buffer(circles[k][2], quad_segs=32)
+                            for k in members]).convex_hull
+        rows.append(Row(hull, n))
+        left = [k for k in left if k not in members]
+    return rows, [circles[k] for k in left]
+
+
+def keepouts(outer, holes, s: PocketSettings, subtract_small_circles: bool = True):
+    """Allowed region, exact keep-out circles, holes that need support, small keep-outs.
+
+    With subtract_small_circles=False the small round holes are left out of the region
+    (the uniform style trims pockets around them with straight cuts instead)."""
+    region = outer.buffer(-s.edge_margin, join_style="mitre")
+    zones, circles, anchors, small = [], [], [], []
+    for h in holes:
+        big = h.area > s.opening_area
+        k = s.opening_margin if big else s.hole_margin
+        c = as_circle(h)
+        if c:
+            R = c[2] + k
+            if big or subtract_small_circles:
+                zones.append(Point(c[0], c[1]).buffer(R, quad_segs=64))
+                circles.append((c[0], c[1], R))
+            else:
+                small.append((c[0], c[1], R))
+            if not big:
+                anchors.append((c[0], c[1], R))
+        else:
+            if big or subtract_small_circles:
+                zones.append(h.buffer(k, quad_segs=32))
+            else:
+                small.append(h.buffer(k, quad_segs=32))   # trimmed straight, like round holes
+            if not big:
+                cc = h.centroid
+                anchors.append((cc.x, cc.y, math.sqrt(h.area / math.pi) + k))
+    if zones:
+        region = region.difference(unary_union(zones))
+    if small:
+        # lines of bolt holes are trimmed against as one band, parallel to the row
+        circ = [k for k in small if isinstance(k, tuple)]
+        polys = [k for k in small if not isinstance(k, tuple)]
+        rows, singles = group_rows(circ, max_gap=s.min_width)
+        small = rows + singles + polys
+    return region, circles, anchors, small
+
+
+def lattice(bounds, side, angle_deg, ox, oy, cx, cy):
+    """Triangular lattice: (cells, nodes), rotated about (cx, cy)."""
+    h = side * math.sqrt(3) / 2
+    minx, miny, maxx, maxy = bounds
+    R = math.hypot(maxx - minx, maxy - miny) / 2 + 2 * side
+    n = int(R / side) + 2
+    m = int(R / h) + 2
+    ca, sa = math.cos(math.radians(angle_deg)), math.sin(math.radians(angle_deg))
+
+    def P(i, j):
+        x = ox + i * side + j * side / 2
+        y = oy + j * h
+        return (cx + x * ca - y * sa, cy + x * sa + y * ca)
+
+    cells, nodes = [], []
+    for j in range(-m, m + 1):
+        for i in range(-n - m, n + m + 1):
+            a = P(i, j)
+            if abs(a[0] - cx) > R + side or abs(a[1] - cy) > R + side:
+                continue
+            nodes.append(a)
+            b, c, d = P(i + 1, j), P(i, j + 1), P(i + 1, j + 1)
+            cells.append(Polygon((a, b, c)))
+            cells.append(Polygon((b, d, c)))
+    return cells, nodes
+
+
+def spokes(anchors, nodes, outer, side, s: PocketSettings):
+    """Strips from each hole to its nearest lattice nodes, spread at least 75 deg apart."""
+    if not s.support_holes or not anchors:
+        return None
+    inside = prep(outer)
+    nodes = [q for q in nodes if inside.contains(Point(q))]
+    strips = []
+    for hx, hy, rk in anchors:
+        cand = sorted(nodes, key=lambda q: math.hypot(q[0] - hx, q[1] - hy))
+        chosen = []
+        for nx, ny in cand:
+            d = math.hypot(nx - hx, ny - hy)
+            if d > 1.6 * side + rk:
+                break
+            ang = math.atan2(ny - hy, nx - hx)
+            if any(abs((ang - a + math.pi) % (2 * math.pi) - math.pi) < math.radians(75) for a in chosen):
+                continue
+            chosen.append(ang)
+            if d > rk * 0.8:
+                strips.append(LineString([(hx, hy), (nx, ny)]).buffer(s.web / 2, cap_style="flat"))
+            if len(chosen) >= s.spokes_per_hole:
+                break
+    return unary_union(strips) if strips else None
+
+
+def _halfplane(n, bound, side, L=1e5):
+    """Polygon for {x : side * (n . x - bound) >= 0}."""
+    nx, ny = n
+    tx, ty = -ny, nx
+    bx, by = nx * bound, ny * bound
+    far = side * L
+    return Polygon([(bx + tx * L, by + ty * L), (bx - tx * L, by - ty * L),
+                    (bx - tx * L + nx * far, by - ty * L + ny * far),
+                    (bx + tx * L + nx * far, by + ty * L + ny * far)])
+
+
+def _trim_options(poly, k, normals):
+    """Half-planes that clear keep-out k, or None when k doesn't touch poly."""
+    if isinstance(k, Row):                           # line of holes: may also cut parallel to it
+        if poly.intersection(k.geom).area < 1e-6:
+            return None
+        pts = list(k.geom.exterior.coords)
+        dirs = list(normals) + [k.normal]
+    elif isinstance(k, tuple):                       # keep-out circle (cx, cy, R)
+        cx, cy, R = k
+        if poly.distance(Point(cx, cy)) >= R - 1e-9:
+            return None
+        return [(n, side, n[0] * cx + n[1] * cy + side * R) for n in normals for side in (-1, 1)]
+    else:                                            # keep-out polygon (non-round hole)
+        if poly.intersection(k).area < 1e-6:
+            return None
+        pts = list(k.exterior.coords)
+        dirs = list(normals)
+    out = []
+    for n in dirs:
+        proj = [n[0] * x + n[1] * y for x, y in pts]
+        out += [(n, -1, min(proj)), (n, 1, max(proj))]
+    return out
+
+
+def _trim_once(poly, k, normals):
+    opts = _trim_options(poly, k, normals)
+    if opts is None:
+        return poly
+    best = None
+    for n, side, bound in opts:
+        parts = _parts(poly.intersection(_halfplane(n, bound, side)))
+        if parts:
+            cand = max(parts, key=lambda g: g.area)
+            if best is None or cand.area > best.area:
+                best = cand
+    return best if best is not None else Polygon()
+
+
+def _trim_straight(poly, small, normals, max_perm: int = 4, radius: float = 0.0, min_width: float = 0.0):
+    """Cut a pocket back from each intruding keep-out with one straight line along a
+    lattice direction (or along a row of holes), keeping the larger side. Lines in the
+    truss's own directions keep it looking regular. When several keep-outs touch one
+    pocket the order matters, so every order is tried (up to max_perm keep-outs)."""
+    from itertools import permutations
+
+    hits = [k for k in small if _trim_options(poly, k, normals) is not None]
+    if not hits:
+        return poly
+    def usable(g):
+        """Area that survives rounding and the minimum-width rule."""
+        if g.is_empty:
+            return 0.0
+        if not radius:
+            return g.area
+        e = g.buffer(-radius)
+        tot = 0.0
+        for ep in _parts(e):
+            if not ep.buffer(-max(min_width / 2 - radius, 0.0)).is_empty:
+                tot += ep.buffer(radius).area
+        return tot
+
+    def where(k):
+        if isinstance(k, Row):
+            return k.geom
+        return Point(k[0], k[1]) if isinstance(k, tuple) else k
+
+    nearest_first = sorted(hits, key=lambda k: poly.distance(where(k)))
+    orders = [nearest_first] + (list(permutations(hits)) if len(hits) <= max_perm else [])
+    best, best_u = None, -1.0
+    for order in orders:
+        cur = poly
+        for k in order:
+            if cur.is_empty:
+                break
+            cur = _trim_once(cur, k, normals)
+        u = usable(cur)
+        if u > best_u:
+            best, best_u = cur, u
+    return best if best is not None else Polygon()
+
+
+def _pockets_for(region, cells, s: PocketSettings, small=(), normals=()):
+    """Rounded pockets: cell shrunk by half a web, clipped, then opened by the corner
+    radius (erode + dilate) so every convex corner is a radius-r arc and slivers vanish."""
+    r = s.corner_radius
+    region_p = prep(region)
+    out = []
+    for cell in cells:
+        if not region_p.intersects(cell):
+            continue
+        q = cell.buffer(-s.web / 2, join_style="mitre").intersection(region)
+        for part in _parts(q):
+            if small:
+                part = _trim_straight(part, small, normals, radius=r, min_width=s.min_width)
+                if part.is_empty:
+                    continue
+            eroded = part.buffer(-r, join_style="round", quad_segs=16)
+            for ep in _parts(eroded):
+                if ep.buffer(-(s.min_width / 2 - r)).is_empty:
+                    continue
+                for rounded in _parts(ep.buffer(r, join_style="round", quad_segs=32)):
+                    if rounded.area >= s.min_area:
+                        out.append(orient(rounded, 1.0))
+    return out
+
+
+def default_sizes(outer):
+    minx, miny, maxx, maxy = outer.bounds
+    lim = min(maxx - minx, maxy - miny) / 2.5
+    sizes = [x for x in (35, 45, 55, 65, 75, 90) if x <= lim]
+    return sizes or [max(20.0, lim)]
+
+
+def _mirror_axes(outer, holes, tol=0.97):
+    """Axes ('x' = mirror left/right, 'y' = top/bottom) the plate itself is symmetric about."""
+    minx, miny, maxx, maxy = outer.bounds
+    cx, cy = (minx + maxx) / 2, (miny + maxy) / 2
+    plate = outer.difference(unary_union(holes)) if holes else outer
+    axes = []
+    for name, (xf, yf) in (("x", (-1, 1)), ("y", (1, -1))):
+        m = affinity.scale(plate, xfact=xf, yfact=yf, origin=(cx, cy))
+        if plate.intersection(m).area / plate.area >= tol:
+            axes.append(name)
+    return axes, (cx, cy)
+
+
+def _symmetry(pockets, axes, center):
+    if not axes or not pockets:
+        return 1.0
+    u = unary_union(pockets)
+    scores = []
+    for name in axes:
+        xf, yf = (-1, 1) if name == "x" else (1, -1)
+        m = affinity.scale(u, xfact=xf, yfact=yf, origin=center)
+        scores.append(u.intersection(m).area / u.area)
+    return max(scores)
+
+
+def make_layout(outer, holes, s: PocketSettings, symmetry_weight: float = 0.6, finalists: int = 16,
+                outer_arcs=()):
+    """Search lattice size/rotation/offset. Candidates are scored on removed area; the
+    best few are re-ranked to favour layouts that share the plate's own mirror symmetry."""
+    require_shapely()
+    uniform = s.style != "spokes"
+    base_region, circles, anchors, small = keepouts(outer, holes, s, subtract_small_circles=not uniform)
+    axes, mcenter = _mirror_axes(outer, holes)
+    c = outer.centroid
+    # lattice through the symmetry centre when there is one, so mirrored layouts exist
+    cx, cy = (mcenter if axes else (c.x, c.y))
+    cands = []
+    for side in (s.cell_sizes or default_sizes(outer)):
+        h = side * math.sqrt(3) / 2
+        for angle in (s.angles or (0, 30)):
+            for ox in (0, side / 2, side / 4):
+                for oy in (0, h / 3, h / 2, 2 * h / 3):
+                    cells, nodes = lattice(outer.bounds, side, angle, ox, oy, cx, cy)
+                    if uniform:
+                        sp = None
+                        normals = [(math.cos(math.radians(angle + a + 90)), math.sin(math.radians(angle + a + 90)))
+                                   for a in (0, 60, 120)]
+                        pk = _pockets_for(base_region, cells, s, small, normals)
+                    else:
+                        sp = spokes(anchors, nodes, outer, side, s)
+                        region = base_region.difference(sp) if sp is not None else base_region
+                        pk = _pockets_for(region, cells, s)
+                    area = sum(p.area for p in pk)
+                    cands.append({"score": area - s.pocket_penalty * len(pk), "area": area,
+                                  "pockets": pk, "spokes": sp,
+                                  "params": {"cell_side": side, "angle": angle,
+                                             "offset": [round(ox, 3), round(oy, 3)]}})
+    cands.sort(key=lambda d: -d["score"])
+    top = cands[:finalists]
+    for d in top:
+        d["symmetry"] = _symmetry(d["pockets"], axes, mcenter)
+        d["final"] = d["score"] * ((1 - symmetry_weight) + symmetry_weight * d["symmetry"])
+    best = max(top, key=lambda d: d["final"])
+    best["params"]["symmetry"] = round(best["symmetry"], 3)
+    best["params"]["plate_mirror_axes"] = axes
+    best["circles"] = circles
+    # The pocket edge along a curved plate edge is that arc offset by edge_margin (inward
+    # for a convex edge, outward for a notch). Listing both lets ring_entities draw it as
+    # a real arc instead of the polygon's short chords.
+    best["edge_circles"] = [(cx, cy, r + d) for cx, cy, r in outer_arcs
+                            for d in (-s.edge_margin, s.edge_margin) if r + d > 0]
+    best["small_keepouts"] = small
+    best["region"] = base_region
+    return best
+
+
+# ---------------------------------------------------------------- outline -> entities
+def _ang(c, q):
+    return math.atan2(q[1] - c[1], q[0] - c[0])
+
+
+def _circle3(p1, p2, p3):
+    ax, ay = p1; bx, by = p2; cx, cy = p3
+    d = 2 * (ax * (by - cy) + bx * (cy - ay) + cx * (ay - by))
+    if abs(d) < 1e-12:
+        return None
+    ux = ((ax * ax + ay * ay) * (by - cy) + (bx * bx + by * by) * (cy - ay) + (cx * cx + cy * cy) * (ay - by)) / d
+    uy = ((ax * ax + ay * ay) * (cx - bx) + (bx * bx + by * by) * (ax - cx) + (cx * cx + cy * cy) * (bx - ax)) / d
+    return ux, uy, math.hypot(ax - ux, ay - uy)
+
+
+def _center_from_chord(p, q, r, near):
+    mx, my = (p[0] + q[0]) / 2, (p[1] + q[1]) / 2
+    dx, dy = q[0] - p[0], q[1] - p[1]
+    half = math.hypot(dx, dy) / 2
+    if half < 1e-12 or half > r:
+        return None
+    h = math.sqrt(max(r * r - half * half, 0.0))
+    ux, uy = -dy / (2 * half), dx / (2 * half)
+    c1, c2 = (mx + ux * h, my + uy * h), (mx - ux * h, my - uy * h)
+    return c1 if math.dist(c1, near) <= math.dist(c2, near) else c2
+
+
+# primitives: ('L', point, unit dir) | ('C', centre, R)
+def _prim(e):
+    if e[0] == "line":
+        (x1, y1), (x2, y2) = e[1], e[2]
+        L = math.hypot(x2 - x1, y2 - y1)
+        return None if L < 1e-9 else ("L", (x1, y1), ((x2 - x1) / L, (y2 - y1) / L))
+    if e[0] == "arc" and e[6]:
+        return ("C", e[3], e[5])
+    return None
+
+
+def _offset_line(prim, r, toward):
+    _, (px, py), (dx, dy) = prim
+    nx, ny = -dy, dx
+    side = 1.0 if (toward[0] - px) * nx + (toward[1] - py) * ny >= 0 else -1.0
+    return (px + nx * r * side, py + ny * r * side), (dx, dy)
+
+
+def _line_line(p1, d1, p2, d2):
+    den = d1[0] * d2[1] - d1[1] * d2[0]
+    if abs(den) < 1e-12:
+        return []
+    t = ((p2[0] - p1[0]) * d2[1] - (p2[1] - p1[1]) * d2[0]) / den
+    return [(p1[0] + d1[0] * t, p1[1] + d1[1] * t)]
+
+
+def _line_circle(p, d, c, R):
+    fx, fy = p[0] - c[0], p[1] - c[1]
+    bb = fx * d[0] + fy * d[1]
+    disc = bb * bb - (fx * fx + fy * fy - R * R)
+    if disc < 0:
+        return []
+    sq = math.sqrt(disc)
+    return [(p[0] + d[0] * t, p[1] + d[1] * t) for t in (-bb - sq, -bb + sq)]
+
+
+def _circle_circle(c1, r1, c2, r2):
+    dx, dy = c2[0] - c1[0], c2[1] - c1[1]
+    D = math.hypot(dx, dy)
+    if D < 1e-12 or D > r1 + r2 or D < abs(r1 - r2):
+        return []
+    a = (r1 * r1 - r2 * r2 + D * D) / (2 * D)
+    h = math.sqrt(max(r1 * r1 - a * a, 0.0))
+    mx, my = c1[0] + a * dx / D, c1[1] + a * dy / D
+    return [(mx - h * dy / D, my + h * dx / D), (mx + h * dy / D, my - h * dx / D)]
+
+
+def _intersections(pa, pb):
+    if pa[0] == "L" and pb[0] == "L":
+        return _line_line(pa[1], pa[2], pb[1], pb[2])
+    if pa[0] == "L" or pb[0] == "L":
+        lp, cp = (pa, pb) if pa[0] == "L" else (pb, pa)
+        return _line_circle(lp[1], lp[2], cp[1], cp[2])
+    return _circle_circle(pa[1], pa[2], pb[1], pb[2])
+
+
+def _tangent_point(prim, ctr):
+    if prim[0] == "L":
+        _, (px, py), (dx, dy) = prim
+        t = (ctr[0] - px) * dx + (ctr[1] - py) * dy
+        return (px + dx * t, py + dy * t)
+    _, (cx, cy), R = prim
+    d = math.hypot(ctr[0] - cx, ctr[1] - cy)
+    return (cx + (ctr[0] - cx) * R / d, cy + (ctr[1] - cy) * R / d)
+
+
+def _exact_fillet(pa, pb, r, approx):
+    """Centre of a radius-r fillet tangent to both primitives, near `approx`."""
+    def grow(prim):
+        _, c, R = prim
+        return R + r if math.dist(approx, c) > R else R - r
+
+    if pa[0] == "L" and pb[0] == "L":
+        (o1, d1), (o2, d2) = _offset_line(pa, r, approx), _offset_line(pb, r, approx)
+        cands = _line_line(o1, d1, o2, d2)
+    elif pa[0] == "L" or pb[0] == "L":
+        lp, cp = (pa, pb) if pa[0] == "L" else (pb, pa)
+        o, d = _offset_line(lp, r, approx)
+        cands = _line_circle(o, d, cp[1], grow(cp))
+    else:
+        cands = _circle_circle(pa[1], grow(pa), pb[1], grow(pb))
+    cands = [q for q in cands if math.dist(q, approx) < 0.5]
+    return min(cands, key=lambda q: math.dist(q, approx)) if cands else None
+
+
+def ring_entities(coords, circles, fillet_r, tol: float = 0.02):
+    """Rounded ring -> entities ['line', p, q] | ['arc', p, q, centre, ccw, R, known].
+
+    Arcs are only accepted for radii we know exist: keep-out circles (known=True) and
+    the corner radius (known=False). Afterwards keep-out arcs are snapped onto their
+    circle and every corner arc is re-solved to be exactly tangent to its neighbours.
+    """
+    pts = []
+    for q in list(coords)[:-1]:
+        if not pts or math.dist(pts[-1], q) > 1e-4:
+            pts.append(tuple(q))
+    if len(pts) > 1 and math.dist(pts[0], pts[-1]) <= 1e-4:
+        pts.pop()
+    n = len(pts)
+    k = max(range(n), key=lambda i: math.dist(pts[i], pts[(i + 1) % n]))
+    pts = pts[k:] + pts[:k]
+    pts.append(pts[0])
+    N = len(pts)
+
+    def match(run):
+        for cx, cy, R in circles:
+            if all(abs(math.hypot(x - cx, y - cy) - R) < tol for x, y in run):
+                return (cx, cy), R, True
+        c = _circle3(run[0], run[len(run) // 2], run[-1])
+        if c and abs(c[2] - fillet_r) < tol and all(
+                abs(math.hypot(x - c[0], y - c[1]) - fillet_r) < tol for x, y in run):
+            return (c[0], c[1]), fillet_r, False
+        return None
+
+    ents, i = [], 0
+    while i < N - 1:
+        best = None
+        j = i + 2
+        while j < N:
+            m = match(pts[i:j + 1])
+            if not m:
+                break
+            best = (j, m)
+            j += 1
+        if best:
+            j, (ctr, R, known) = best
+            run = pts[i:j + 1]
+            if not known:
+                ctr = _center_from_chord(run[0], run[-1], R, ctr) or ctr
+            a0, am, a1 = _ang(ctr, run[0]), _ang(ctr, run[len(run) // 2]), _ang(ctr, run[-1])
+            ccw = (am - a0) % (2 * math.pi) < (a1 - a0) % (2 * math.pi)
+            ents.append(["arc", run[0], run[-1], ctr, ccw, R, known])
+            i = j
+            continue
+        a, b = pts[i], pts[i + 1]
+        if ents and ents[-1][0] == "line":
+            p0, p1 = ents[-1][1], ents[-1][2]
+            v1 = (p1[0] - p0[0], p1[1] - p0[1]); v2 = (b[0] - a[0], b[1] - a[1])
+            if abs(v1[0] * v2[1] - v1[1] * v2[0]) < 1e-5 * math.hypot(*v1) * math.hypot(*v2):
+                ents[-1][2] = b
+                i += 1
+                continue
+        ents.append(["line", a, b])
+        i += 1
+
+    n = len(ents)
+    for k, e in enumerate(ents):          # snap keep-out arcs onto their circle
+        if e[0] == "arc" and e[6]:
+            (cx, cy), R = e[3], e[5]
+            for end in (1, 2):
+                x, y = e[end]
+                d = math.hypot(x - cx, y - cy)
+                q = (cx + (x - cx) * R / d, cy + (y - cy) * R / d)
+                e[end] = q
+                ents[(k - 1) % n if end == 1 else (k + 1) % n][2 if end == 1 else 1] = q
+    for k, e in enumerate(ents):          # exact tangent corner fillets
+        if e[0] == "arc" and not e[6]:
+            a, b = ents[(k - 1) % n], ents[(k + 1) % n]
+            pa, pb = _prim(a), _prim(b)
+            ctr = _exact_fillet(pa, pb, e[5], e[3]) if pa and pb else None
+            if ctr:
+                ta, tb = _tangent_point(pa, ctr), _tangent_point(pb, ctr)
+                e[3], e[1], e[2] = ctr, ta, tb
+                a[2], b[1] = ta, tb
+    return ents
+
+
+def unfillet(ents, max_setback_factor: float = 3.0):
+    """Replace corner arcs by the sharp corner of their neighbours.
+
+    Returns (entities, corner points). A corner is only sharpened when both neighbours
+    are exact primitives and the corner isn't so acute that a 3D fillet would struggle
+    (setback > max_setback_factor * r); those arcs stay in the sketch.
+    """
+    ents = [list(e) for e in ents]
+    corners = []
+    k = 0
+    while k < len(ents):
+        e = ents[k]
+        n = len(ents)
+        if e[0] == "arc" and not e[6] and n >= 3:
+            a, b = ents[(k - 1) % n], ents[(k + 1) % n]
+            pa, pb = _prim(a), _prim(b)
+            if pa and pb:
+                mid_ang = _ang(e[3], e[1]) + ((_ang(e[3], e[2]) - _ang(e[3], e[1])) % (2 * math.pi)) / 2
+                mid = (e[3][0] + e[5] * math.cos(mid_ang), e[3][1] + e[5] * math.sin(mid_ang))
+                cands = _intersections(pa, pb)
+                if cands:
+                    corner = min(cands, key=lambda q: math.dist(q, mid))
+                    setback = max(math.dist(corner, e[1]), math.dist(corner, e[2]))
+                    if setback <= max_setback_factor * e[5]:
+                        a[2] = corner
+                        b[1] = corner
+                        del ents[k]
+                        corners.append(corner)
+                        continue
+        k += 1
+    return ents, corners
+
+
+def entities_to_polygon(ents, step_deg: float = 0.5):
+    pts = []
+    for e in ents:
+        if e[0] == "line":
+            pts += [e[1], e[2]]
+        else:
+            (sx, sy), (ex, ey), (cx, cy), ccw = e[1], e[2], e[3], e[4]
+            r = math.hypot(sx - cx, sy - cy)
+            a0 = math.atan2(sy - cy, sx - cx)
+            sweep = (math.atan2(ey - cy, ex - cx) - a0) % (2 * math.pi)
+            if not ccw:
+                sweep -= 2 * math.pi
+            k = max(2, int(abs(math.degrees(sweep)) / step_deg))
+            arc = [(cx + r * math.cos(a0 + sweep * t / k), cy + r * math.sin(a0 + sweep * t / k))
+                   for t in range(k + 1)]
+            arc[0], arc[-1] = e[1], e[2]   # exact shared endpoints, no 1e-14 slivers
+            pts += arc
+    clean = []
+    for q in pts:
+        if not clean or math.dist(clean[-1], q) > 1e-9:
+            clean.append(q)
+    return Polygon(clean)
+
+
+def _round_corners_preview(sharp_ents, corners, r):
+    """Approximate the 3D-filleted result in 2D (for verification only)."""
+    poly = entities_to_polygon(sharp_ents, 0.25)
+    if not corners:
+        return poly
+    cut = unary_union([Point(c).buffer(r * 4) for c in corners])
+    rounded_local = poly.buffer(-r, join_style="round", quad_segs=32).buffer(r, join_style="round", quad_segs=32)
+    return poly.difference(cut).union(rounded_local.intersection(cut))
+
+
+def pocket_drawing(rounded, circles, radius):
+    """(entities for the sketch, corner points for 3D fillets, kept sketch arcs, fallback)."""
+    ring = rounded.exterior
+    ents = ring_entities(ring.coords, circles, radius)
+    ok = True
+    q = entities_to_polygon(ents, 0.25)
+    if not q.is_valid or ring.hausdorff_distance(q.exterior) > 0.05:
+        ok = False
+    if ok:
+        sharp, corners = unfillet(ents)
+        sp = entities_to_polygon(sharp, 0.25)
+        if sp.is_valid and sp.buffer(0.02).contains(rounded):
+            check = _round_corners_preview(sharp, corners, radius)
+            if check.symmetric_difference(rounded).area < 0.01 * rounded.area + 1.0:
+                kept = sum(1 for e in sharp if e[0] == "arc" and not e[6])
+                return [tuple(e[:5]) if e[0] == "arc" else tuple(e) for e in sharp], corners, kept, False
+        # sharpening didn't check out: draw the rounded outline as-is
+        return [tuple(e[:5]) if e[0] == "arc" else tuple(e) for e in ents], [], len(ents), False
+    simple = orient(Polygon(ring.coords).simplify(0.005), 1.0)
+    c = list(simple.exterior.coords)
+    return [("line", tuple(c[t]), tuple(c[t + 1])) for t in range(len(c) - 1)], [], 0, True
+
+
+# ---------------------------------------------------------------- preview
+def render_preview(outer, holes, layout, title: str = "", size: int = 900) -> bytes:
+    from PIL import Image as PILImage, ImageDraw
+
+    minx, miny, maxx, maxy = outer.bounds
+    pad = 20
+    scale = (size - 2 * pad) / max(maxx - minx, maxy - miny)
+    W = int((maxx - minx) * scale) + 2 * pad
+    H = int((maxy - miny) * scale) + 2 * pad + 28
+    img = PILImage.new("RGB", (W, H), (255, 255, 255))
+    dr = ImageDraw.Draw(img)
+
+    def tr(coords):
+        return [(pad + (x - minx) * scale, 28 + pad + (maxy - y) * scale) for x, y in coords]
+
+    dr.polygon(tr(outer.exterior.coords), fill=(201, 206, 214), outline=(90, 90, 90))
+    for k in layout.get("small_keepouts", []):
+        g = k.geom if isinstance(k, Row) else (None if isinstance(k, tuple) else k)
+        if g is not None:
+            dr.polygon(tr(g.exterior.coords), outline=(225, 140, 0))
+    for (cx, cy, R) in list(layout["circles"]) + [k for k in layout.get("small_keepouts", [])
+                                                  if isinstance(k, tuple) and not isinstance(k, Row)]:
+        dr.ellipse([*tr([(cx - R, cy + R)])[0], *tr([(cx + R, cy - R)])[0]], outline=(225, 140, 0))
+    for rounded in layout["pockets"]:
+        dr.polygon(tr(rounded.exterior.coords), fill=(43, 108, 176))
+    for h in holes:
+        dr.polygon(tr(h.exterior.coords), fill=(255, 255, 255), outline=(60, 60, 60))
+    dr.text((pad, 8), title, fill=(20, 20, 20))
+    buf = io.BytesIO()
+    img.save(buf, format="PNG")
+    return buf.getvalue()
+
+
+# =============================================================================
+# Inventor
+# =============================================================================
+def _vec(v):
+    return (v.X, v.Y, v.Z)
+
+
+def planar_faces(cd):
+    faces = []
+    for body in items(cd.SurfaceBodies):
+        for f in items(body.Faces):
+            if f.SurfaceType == PLANE_SURFACE:
+                faces.append(f)
+    return faces
+
+
+def plate_faces(cd):
+    """Largest planar face, its opposite face, and the plate thickness (cm)."""
+    faces = sorted(planar_faces(cd), key=lambda f: -f.Evaluator.Area)
+    if len(faces) < 2:
+        raise RuntimeError("This part has no pair of large flat faces; it doesn't look like a plate.")
+    top = faces[0]
+    n = _vec(top.Geometry.Normal)
+    p0 = _vec(top.Geometry.RootPoint)
+    for f in faces[1:]:
+        m = _vec(f.Geometry.Normal)
+        if abs(sum(a * b for a, b in zip(n, m))) > 0.9999:  # plane normals ignore face sense
+            q = _vec(f.Geometry.RootPoint)
+            t = abs(sum((qi - pi) * ni for qi, pi, ni in zip(q, p0, n)))
+            if f.Evaluator.Area > 0.5 * top.Evaluator.Area and t > 1e-4:
+                return top, f, t
+    raise RuntimeError("Couldn't find the plate's opposite face (is it a flat plate of uniform thickness?).")
+
+
+def _pt(sp):
+    g = sp.Geometry
+    return (round(g.X * 10, 6), round(g.Y * 10, 6))
+
+
+def _arc_pts(a):
+    c = a.CenterSketchPoint.Geometry
+    cx, cy, r = c.X * 10, c.Y * 10, a.Radius * 10
+    s, e = _pt(a.StartSketchPoint), _pt(a.EndSketchPoint)
+    a0 = math.atan2(s[1] - cy, s[0] - cx)
+    sweep = a.SweepAngle
+    for sw in (a.SweepAngle, -a.SweepAngle):
+        end = (cx + r * math.cos(a0 + sw), cy + r * math.sin(a0 + sw))
+        if math.hypot(end[0] - e[0], end[1] - e[1]) < 1e-3:
+            sweep = sw
+            break
+    k = max(8, int(abs(sweep) / (2 * math.pi) * 128))
+    pts = [(cx + r * math.cos(a0 + sweep * i / k), cy + r * math.sin(a0 + sweep * i / k)) for i in range(k + 1)]
+    pts[0], pts[-1] = s, e
+    return pts
+
+
+def _sketch_frame(app, sk):
+    """Model-space (cm) images of sketch points (0,0), (1 mm, 0), (0, 1 mm)."""
+    tg = app.TransientGeometry
+    out = []
+    for x, y in ((0, 0), (0.1, 0), (0, 0.1)):
+        p = sk.SketchToModelSpace(tg.CreatePoint2d(x, y))
+        out.append((p.X, p.Y, p.Z))
+    return out
+
+
+def _existing_pocket_features(cd):
+    feats = []
+    for f in items(cd.Features):
+        if f.Name.startswith(POCKET_FEATURE) or f.Name.startswith(FILLET_FEATURE):
+            feats.append(f)
+    return feats
+
+
+def read_plate(app, doc) -> dict[str, Any]:
+    """Outline and holes of a plate (ignoring any existing lightening pockets)."""
+    require_shapely()
+    cd = doc.ComponentDefinition
+    suppressed = []
+    for f in _existing_pocket_features(cd):
+        if not f.Suppressed:
+            f.Suppressed = True
+            suppressed.append(f.Name)
+    if suppressed:
+        doc.Update()
+    try:
+        top, bottom, thickness = plate_faces(cd)
+        sk = cd.Sketches.Add(top)
+        try:
+            for face in (top, bottom):
+                for e in items(face.Edges):
+                    try:
+                        sk.AddByProjectingEntity(e)
+                    except Exception:
+                        pass
+            segs, loops, skipped, arcs = [], [], {}, []
+            for l in items(sk.SketchLines):
+                segs.append(LineString([_pt(l.StartSketchPoint), _pt(l.EndSketchPoint)]))
+            for a in items(sk.SketchArcs):
+                pts = _arc_pts(a)
+                segs.append(LineString(pts))
+                g = a.CenterSketchPoint.Geometry
+                arcs.append((g.X * 10, g.Y * 10, a.Radius * 10, pts[len(pts) // 2]))
+            for c in items(sk.SketchCircles):
+                g = c.CenterSketchPoint.Geometry
+                loops.append(Point(g.X * 10, g.Y * 10).buffer(c.Radius * 10, quad_segs=64))
+                arcs.append((g.X * 10, g.Y * 10, c.Radius * 10, (g.X * 10 + c.Radius * 10, g.Y * 10)))
+            for name in ("SketchEllipses", "SketchEllipticalArcs", "SketchSplines"):
+                cnt = getattr(sk, name).Count
+                if cnt:
+                    skipped[name] = cnt
+            frame = _sketch_frame(app, sk)
+        finally:
+            sk.Delete()
+        if segs:
+            for p in polygonize(unary_union(segs)):
+                loops.append(Polygon(p.exterior))
+        uniq = []
+        for p in sorted(loops, key=lambda p: -p.area):
+            if not any(abs(p.area - q.area) < 0.5 and p.centroid.distance(q.centroid) < 0.05 for q in uniq):
+                uniq.append(p)
+        if not uniq:
+            raise RuntimeError("Couldn't read the plate outline.")
+        outer = uniq[0]
+        holes = [p for p in uniq[1:] if outer.contains(p.representative_point())]
+        # true arcs/circles of the outer edge, so pockets that follow it get real arcs
+        outer_arcs = [(cx, cy, r) for cx, cy, r, mid in arcs
+                      if outer.exterior.distance(Point(mid)) < 0.05]
+        mp = cd.MassProperties
+        info = {
+            "outer": outer, "holes": holes, "outer_arcs": outer_arcs, "skipped": skipped, "frame": frame,
+            "normal": _vec(top.Geometry.Normal), "root": _vec(top.Geometry.RootPoint),
+            "thickness_mm": thickness * 10, "face_area_mm2": top.Evaluator.Area * 100,
+            "density_g_cm3": mp.Mass * 1000 / mp.Volume if mp.Volume else 2.70,
+            "mass_g": mp.Mass * 1000,
+        }
+    finally:
+        for name in suppressed:
+            cd.Features.Item(name).Suppressed = False
+        if suppressed:
+            doc.Update()
+    info["had_pockets"] = bool(suppressed) or any(True for _ in _existing_pocket_features(cd))
+    if suppressed:
+        # the mass we report as "before" should be the unpocketed plate
+        pass
+    return info
+
+
+def doc_key(doc) -> str:
+    """Full path, or the display name ('Part1') for a part that was never saved."""
+    return doc.FullFileName or doc.DisplayName
+
+
+def plan(app, doc, settings: PocketSettings) -> dict[str, Any]:
+    t0 = time.time()
+    geo = read_plate(app, doc)
+    layout = make_layout(geo["outer"], geo["holes"], settings, outer_arcs=geo.get("outer_arcs", ()))
+    removed_mm2 = layout["area"]
+    est_g = removed_mm2 * geo["thickness_mm"] / 1000.0 * geo["density_g_cm3"]
+    corners = fallbacks = kept = 0
+    for rounded in layout["pockets"]:
+        _, cs, k, fb = pocket_drawing(rounded, _arc_circles(layout), settings.corner_radius)
+        corners += len(cs)
+        kept += k
+        fallbacks += fb
+    plan_id = uuid.uuid4().hex[:8]
+    unpocketed_g = geo["face_area_mm2"] * geo["thickness_mm"] / 1000.0 * geo["density_g_cm3"]
+    stats = {
+        "plan_id": plan_id,
+        "part": doc.DisplayName,
+        "pockets": len(layout["pockets"]),
+        "fillet_corners": corners,
+        "holes_found": len(geo["holes"]),
+        "style": settings.style,
+        "holes_with_spokes": (sum(1 for h in geo["holes"] if h.area <= settings.opening_area)
+                              if settings.style == "spokes" and settings.support_holes else 0),
+        "thickness_mm": round(geo["thickness_mm"], 3),
+        "plate_mass_without_pockets_g": round(unpocketed_g, 1),
+        "estimated_removed_g": round(est_g, 1),
+        "estimated_mass_after_g": round(unpocketed_g - est_g, 1),
+        "lattice": layout["params"],
+        "settings": asdict(settings),
+        "planning_seconds": round(time.time() - t0, 1),
+    }
+    if geo["skipped"]:
+        stats["warning"] = f"Outline had curves I can't read ({geo['skipped']}); keep-outs around them may be approximate."
+    if fallbacks:
+        stats["polyline_pockets"] = fallbacks
+    if kept:
+        stats["corners_rounded_in_sketch"] = kept  # too acute for a 3D fillet
+    if geo["had_pockets"]:
+        stats["note"] = "This part already has lightening pockets; applying will replace them."
+    PLANS[plan_id] = {"path": doc_key(doc), "geo": geo, "layout": layout,
+                      "settings": settings, "stats": stats, "created": time.time()}
+    for old in sorted(PLANS, key=lambda k: PLANS[k]["created"])[:-20]:  # keep the 20 newest
+        PLANS.pop(old, None)
+    title = (f"{doc.DisplayName}: {stats['pockets']} pockets, ~{stats['estimated_removed_g']} g removed "
+             f"(plan {plan_id})")
+    png = render_preview(geo["outer"], geo["holes"], layout, title)
+    return {"stats": stats, "png": png}
+
+
+def remove_pockets(doc) -> list[str]:
+    cd = doc.ComponentDefinition
+    removed = []
+    for prefix in (FILLET_FEATURE, POCKET_FEATURE):
+        for f in list(items(cd.Features)):
+            if f.Name.startswith(prefix):
+                removed.append(f.Name)
+                f.Delete()
+    for sk in list(items(cd.Sketches)):
+        if sk.Name.startswith(POCKET_FEATURE):
+            removed.append(sk.Name)
+            sk.Delete()
+    if removed:
+        doc.Update()
+    return removed
+
+
+def _match_face(cd, normal, root):
+    best = None
+    for f in planar_faces(cd):
+        n = _vec(f.Geometry.Normal)
+        if abs(sum(a * b for a, b in zip(n, normal))) > 0.9999:
+            q = _vec(f.Geometry.RootPoint)
+            off = abs(sum((qi - ri) * ni for qi, ri, ni in zip(q, root, normal)))
+            if off < 1e-4 and (best is None or f.Evaluator.Area > best.Evaluator.Area):
+                best = f
+    if best is None:
+        raise RuntimeError("The plate's face has moved since planning; plan again.")
+    return best
+
+
+def _frame_affine(app, sk, frame):
+    """Affine (shapely order) mapping plan sketch coords (mm) to this sketch's coords (mm)."""
+    tg = app.TransientGeometry
+    pts = []
+    for x, y, z in frame:
+        q = sk.ModelToSketchSpace(tg.CreatePoint(x, y, z))
+        pts.append((q.X * 10, q.Y * 10))
+    (ox, oy), (xx, xy), (yx, yy) = pts
+    a, d = xx - ox, xy - oy      # image of +1 mm along x
+    b, e = yx - ox, yy - oy      # image of +1 mm along y
+    det = a * e - b * d
+    if abs(abs(det) - 1) > 1e-3:
+        raise RuntimeError("Sketch frame isn't rigid; plan again.")
+    return [a, b, d, e, ox, oy]
+
+
+def _arc_circles(layout):
+    """Circles whose arcs may appear in pocket outlines: hole keep-outs + offset edge arcs."""
+    return list(layout["circles"]) + list(layout.get("edge_circles", []))
+
+
+def _transform_layout(layout, A):
+    if A == [1, 0, 0, 1, 0, 0] or all(abs(u - v) < 1e-9 for u, v in zip(A, [1, 0, 0, 1, 0, 0])):
+        return layout["pockets"], _arc_circles(layout)
+    a, b, d, e, xo, yo = A
+    pockets = [orient(affinity.affine_transform(r, A), 1.0) for r in layout["pockets"]]
+    circles = [(a * x + b * y + xo, d * x + e * y + yo, R) for x, y, R in _arc_circles(layout)]
+    return pockets, circles
+
+
+def _draw(app, sk, drawings):
+    """Create every entity from plain coordinates, then merge touching endpoints.
+
+    Identical coordinates are NOT enough for Inventor to treat a loop as closed; the
+    endpoints have to be merged. Merging after creation (rather than passing existing
+    SketchPoints in) keeps the solver from dragging geometry around.
+    """
+    tg = app.TransientGeometry
+    P = lambda p: tg.CreatePoint2d(p[0] / 10.0, p[1] / 10.0)
+    sk.DeferUpdates = True
+    lines = arcs = merged = 0
+    try:
+        for ents, _, _, _ in drawings:
+            made = []
+            for e in ents:
+                if e[0] == "line":
+                    made.append(sk.SketchLines.AddByTwoPoints(P(e[1]), P(e[2])))
+                    lines += 1
+                else:
+                    made.append(sk.SketchArcs.AddByCenterStartEndPoint(P(e[3]), P(e[1]), P(e[2]), e[4]))
+                    arcs += 1
+            for m1, m2 in zip(made, made[1:] + made[:1]):
+                # Inventor stores clockwise arcs reversed, so pick whichever ends touch
+                best = None
+                for pa in (m1.StartSketchPoint, m1.EndSketchPoint):
+                    ga = pa.Geometry
+                    for pb in (m2.StartSketchPoint, m2.EndSketchPoint):
+                        gb = pb.Geometry
+                        d = math.hypot(ga.X - gb.X, ga.Y - gb.Y)
+                        if best is None or d < best[0]:
+                            best = (d, pa, pb)
+                if best[0] < 1e-6:
+                    try:
+                        best[1].Merge(best[2])
+                        merged += 1
+                    except Exception:
+                        pass  # already coincident
+    finally:
+        sk.DeferUpdates = False
+    return lines, arcs, merged
+
+
+def _vertical_corner_edges(app, cd, sk, feature, corners, thickness_cm, tol_mm=0.05):
+    """Edges of the cut that run through the plate at a convex pocket corner."""
+    ec = app.TransientObjects.CreateEdgeCollection()
+    seen = set()
+    hits = 0
+    for face in items(feature.Faces):
+        for edge in items(face.Edges):
+            key = edge.TransientKey
+            if key in seen:
+                continue
+            seen.add(key)
+            p1, p2 = edge.StartVertex.Point, edge.StopVertex.Point
+            length = math.dist((p1.X, p1.Y, p1.Z), (p2.X, p2.Y, p2.Z))
+            if abs(length - thickness_cm) > 1e-3:
+                continue
+            q1, q2 = sk.ModelToSketchSpace(p1), sk.ModelToSketchSpace(p2)
+            a = (q1.X * 10, q1.Y * 10)
+            if math.dist(a, (q2.X * 10, q2.Y * 10)) > tol_mm:
+                continue
+            if any(math.dist(a, c) < tol_mm for c in corners):
+                ec.Add(edge)
+                hits += 1
+    return ec, hits
+
+
+def _fillet(cd, edges_list, radius_cm):
+    """Fillet as many edges as possible; split the set when Inventor refuses a batch."""
+    made, failed = [], 0
+
+    def attempt(batch):
+        nonlocal failed
+        if not batch:
+            return
+        ec = cd.Application.TransientObjects.CreateEdgeCollection()
+        for e in batch:
+            ec.Add(e)
+        try:
+            f = cd.Features.FilletFeatures.AddSimple(ec, radius_cm)
+            if f.HealthStatus != HEALTH_OK:
+                f.Delete()
+                raise RuntimeError("unhealthy fillet")
+            made.append(f)
+        except Exception:
+            if len(batch) == 1:
+                failed += 1
+                return
+            mid = len(batch) // 2
+            attempt(batch[:mid])
+            attempt(batch[mid:])
+
+    attempt(edges_list)
+    for i, f in enumerate(made):
+        f.Name = FILLET_FEATURE if i == 0 else f"{FILLET_FEATURE} {i + 1}"
+    return made, failed
+
+
+def apply(app, doc, plan_id: str, replace_existing: bool = True) -> dict[str, Any]:
+    if plan_id not in PLANS:
+        raise RuntimeError(f"No plan '{plan_id}'. Plans live only while the server runs; plan again.")
+    P = PLANS[plan_id]
+    if doc_key(doc).lower() != P["path"].lower():
+        raise RuntimeError(f"Plan {plan_id} is for {P['path']}, not {doc_key(doc)}.")
+    t0 = time.time()
+    cd = doc.ComponentDefinition
+    s: PocketSettings = P["settings"]
+    geo, layout = P["geo"], P["layout"]
+    existing = _existing_pocket_features(cd)
+    if existing and not replace_existing:
+        raise RuntimeError(f"Part already has {[f.Name for f in existing]}; pass replace_existing=True to replace them.")
+    # Suppress (don't delete) old pockets until the new ones are in, so a failure leaves
+    # the part exactly as it was.
+    was_suppressed = {f.Name: bool(f.Suppressed) for f in existing}
+    for f in existing:
+        f.Suppressed = True
+        f.Name = f.Name + " (old)"     # free the names for the new features
+    old_sketches = [sk.Name for sk in items(cd.Sketches) if sk.Name.startswith(POCKET_FEATURE)]
+    for name in old_sketches:   # free the sketch name for the new one
+        cd.Sketches.Item(name).Name = name + " (old)"
+    if existing:
+        doc.Update()
+    mass_before = cd.MassProperties.Mass * 1000
+
+    face = _match_face(cd, geo["normal"], geo["root"])
+    if abs(face.Evaluator.Area * 100 - geo["face_area_mm2"]) > 0.005 * geo["face_area_mm2"]:
+        raise RuntimeError("The plate's face changed since planning; plan again.")
+
+    sk = cd.Sketches.Add(face)
+    feature = None
+    fillets: list = []
+    try:
+        sk.Name = POCKET_SKETCH
+        A = _frame_affine(app, sk, geo["frame"])
+        pockets, circles = _transform_layout(layout, A)
+        drawings = [pocket_drawing(r, circles, s.corner_radius) for r in pockets]
+        lines, arcs, _ = _draw(app, sk, drawings)
+        prof = sk.Profiles.AddForSolid()
+        if prof.Count != len(drawings):
+            raise RuntimeError(
+                f"Sketch formed {prof.Count} closed loops instead of {len(drawings)}; nothing was cut.")
+        ext = cd.Features.ExtrudeFeatures
+        d = ext.CreateExtrudeDefinition(prof, K_CUT)
+        d.SetThroughAllExtent(K_SYMMETRIC)
+        feature = ext.Add(d)
+        feature.Name = POCKET_FEATURE
+        if feature.HealthStatus != HEALTH_OK:
+            raise RuntimeError(f"Pocket cut is unhealthy (status {feature.HealthStatus}).")
+
+        corner_pts = [c for _, cs, _, _ in drawings for c in cs]
+        ec, hits = _vertical_corner_edges(app, cd, sk, feature, corner_pts, geo["thickness_mm"] / 10)
+        edge_list = [ec.Item(i) for i in range(1, ec.Count + 1)]
+        fillets, failed = _fillet(cd, edge_list, s.corner_radius / 10)
+        doc.Update()
+    except Exception:
+        for f in fillets:
+            try:
+                f.Delete()
+            except Exception:
+                pass
+        if feature is not None:
+            try:
+                feature.Delete()
+            except Exception:
+                pass
+        try:
+            sk.Delete()
+        except Exception:
+            pass
+        for name in old_sketches:
+            try:
+                cd.Sketches.Item(name + " (old)").Name = name
+            except Exception:
+                pass
+        for name, sup in was_suppressed.items():
+            try:
+                f = cd.Features.Item(name + " (old)")
+                f.Name = name
+                f.Suppressed = sup
+            except Exception:
+                pass
+        doc.Update()
+        raise
+
+    # success: now delete the old pockets for real
+    removed = []
+    for name in list(was_suppressed):
+        try:
+            cd.Features.Item(name + " (old)").Delete()
+            removed.append(name)
+        except Exception:
+            pass
+    for name in old_sketches:
+        try:
+            cd.Sketches.Item(name + " (old)").Delete()
+            removed.append(name)
+        except Exception:
+            pass
+    doc.Update()
+
+    mass_after = cd.MassProperties.Mass * 1000
+    expected = P["stats"]["estimated_removed_g"]
+    result = {
+        "part": doc.DisplayName,
+        "pocket_feature": feature.Name,
+        "fillet_features": [f.Name for f in fillets],
+        "pockets": len(drawings),
+        "corners_filleted": hits - failed,
+        "corners_planned": len(corner_pts),
+        "corners_failed": failed,
+        "sketch_entities": {"lines": lines, "arcs": arcs},
+        "mass_before_g": round(mass_before, 1),
+        "mass_after_g": round(mass_after, 1),
+        "removed_g": round(mass_before - mass_after, 1),
+        "estimated_removed_g": expected,
+        "replaced": removed,
+        "seconds": round(time.time() - t0, 1),
+    }
+    if expected and abs((mass_before - mass_after) - expected) > max(2.0, 0.05 * expected):
+        result["warning"] = "Removed mass differs from the plan by more than 5%; check the part."
+    if hits < len(corner_pts):
+        result["corners_not_found"] = len(corner_pts) - hits
+    return result

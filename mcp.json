@@ -1,0 +1,10 @@
+{
+  "mcpServers": {
+    "inventor": {
+      "type": "stdio",
+      "command": "uv",
+      "args": ["run", "--directory", "${PLUGIN_ROOT}", "inventor-mcp"],
+      "cwd": "${PLUGIN_ROOT}"
+    }
+  }
+}

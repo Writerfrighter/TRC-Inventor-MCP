@@ -1,0 +1,22 @@
+{
+  "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
+  "name": "inventor-mcp",
+  "version": "0.3.0",
+  "description": "Drive a live Autodesk Inventor session on Windows: parameters, iProperties, assemblies, joints, interference, lightening pockets, export.",
+  "author": { "name": "Noah Fang", "url": "https://github.com/Writerfrighter" },
+  "homepage": "https://github.com/Writerfrighter/TRC-Inventor-MCP",
+  "repository": "https://github.com/Writerfrighter/TRC-Inventor-MCP",
+  "license": "MIT",
+  "keywords": ["inventor", "autodesk", "cad", "mcp", "frc", "ftc"],
+  "mcpServers": "./mcp.json",
+  "extensions": {
+    "com.openai": {
+      "interface": {
+        "displayName": "Autodesk Inventor",
+        "shortDescription": "Drive a live Inventor session on your PC",
+        "longDescription": "Open and inspect parts and assemblies, edit parameters and iProperties, place, move and joint components, check interference, cut lightening pockets, and export STEP/STL/PDF. Runs locally on Windows next to Inventor; nothing is exposed to the internet.",
+        "developerName": "Noah Fang"
+      }
+    }
+  }
+}

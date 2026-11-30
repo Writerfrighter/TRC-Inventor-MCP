@@ -1,0 +1,36 @@
+{
+  "name": "inventor-mcp",
+  "displayName": "Autodesk Inventor",
+  "version": "0.3.0",
+  "description": "Drive a live Autodesk Inventor session on Windows: parameters, iProperties, assemblies, joints, interference, lightening pockets, export.",
+  "author": { "name": "Noah Fang", "url": "https://github.com/Writerfrighter" },
+  "homepage": "https://github.com/Writerfrighter/TRC-Inventor-MCP",
+  "repository": "https://github.com/Writerfrighter/TRC-Inventor-MCP",
+  "license": "MIT",
+  "keywords": ["inventor", "autodesk", "cad", "mcp", "frc", "ftc"],
+  "mcpServers": {
+    "inventor": {
+      "command": "uv",
+      "args": ["run", "--directory", "${CLAUDE_PLUGIN_ROOT}", "inventor-mcp"],
+      "env": {
+        "UV_PROJECT_ENVIRONMENT": "${CLAUDE_PLUGIN_DATA}/venv",
+        "INVENTOR_MCP_ENABLE_SCRIPTING": "${user_config.enable_scripting}",
+        "INVENTOR_MCP_LAUNCH": "${user_config.launch_inventor}"
+      }
+    }
+  },
+  "userConfig": {
+    "enable_scripting": {
+      "type": "boolean",
+      "title": "Allow code execution (Python and iLogic)",
+      "description": "Adds tools that run any Python or iLogic code on this PC and create or edit iLogic rules and event triggers, which are saved into your files. Leave off unless you need it.",
+      "default": false
+    },
+    "launch_inventor": {
+      "type": "boolean",
+      "title": "Start Inventor if it isn't running",
+      "description": "When off, tools fail with a message until you start Inventor yourself.",
+      "default": true
+    }
+  }
+}

@@ -1,0 +1,7 @@
+.venv/
+backups/
+**/__pycache__/
+*.pyc
+*.bak*
+.git/
+.github/

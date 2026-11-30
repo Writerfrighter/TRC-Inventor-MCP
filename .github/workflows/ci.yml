@@ -1,0 +1,23 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  check:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v6
+      - name: Install and import
+        run: uv run python -c "import inventor_mcp.server; print('import ok')"
+      - name: Manifests are valid JSON
+        shell: bash
+        run: for f in manifest.json plugin.json mcp.json .claude-plugin/plugin.json .claude-plugin/marketplace.json .agents/plugins/marketplace.json; do python -m json.tool "$f" > /dev/null && echo "ok $f"; done
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Validate Claude Desktop extension manifest
+        run: npx -y @anthropic-ai/mcpb validate manifest.json
