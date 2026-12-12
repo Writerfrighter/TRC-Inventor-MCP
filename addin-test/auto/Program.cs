@@ -80,7 +80,7 @@ static class Program
         var tg = app.TransientGeometry;
         static double Gt2(int n) => 3.0 * n / (2 * Math.PI) / 10;   // pitch radius, cm
         static double Htd(int n) => 5.0 * n / (2 * Math.PI) / 10;
-        var bearings = new[] { (5.0, 7.5), (5.0 + 4.953, 7.5), (14.0, 3.5), (22.0, 3.5), (14.0, 11.5), (21.0, 11.5), (25.5, 8.0) };
+        var bearings = new[] { (5.0, 7.5), (5.0 + 4.953, 7.5), (14.0, 3.5), (22.0, 3.5), (14.0, 11.5), (21.0, 11.5), (25.5, 8.0), (31.0, 12.8) };
         var bolts = new[] { (1.5, 1.5), (34.5, 1.5), (1.5, 13.5), (34.5, 13.5), (18.0, 7.5) };
         (double, double) neo = (31.0, 7.5);
         string Plate(string name, bool front)
@@ -124,6 +124,9 @@ static class Program
                 Circle(bearings[2], Htd(20)); Circle(bearings[3], Htd(28));                           // belt, both sides
                 Tangent(bearings[2], Htd(20), bearings[3], Htd(28), 1); Tangent(bearings[2], Htd(20), bearings[3], Htd(28), -1);
                 var tri = new[] { (bearings[4], Gt2(24)), (bearings[6], Gt2(36)), (bearings[5], Gt2(24)) };   // counter-clockwise: the right side (-1) is outside
+                // the NEO's 18T pulley belted to a 36T on the shaft above it (a motor shaft: one plate)
+                Circle(neo, Gt2(18)); Circle(bearings[7], Gt2(36));
+                Tangent(neo, Gt2(18), bearings[7], Gt2(36), 1); Tangent(neo, Gt2(18), bearings[7], Gt2(36), -1);
                 foreach (var (c, r) in tri) Circle(c, r);
                 for (int i = 0; i < 3; i++) Tangent(tri[i].Item1, tri[i].Item2, tri[(i + 1) % 3].Item1, tri[(i + 1) % 3].Item2, -1);
             }
@@ -270,10 +273,11 @@ static class Program
             var sw = System.Diagnostics.Stopwatch.StartNew();
             var all = core.FindStacks();
             Console.WriteLine($"time: stacks {sw.Elapsed.TotalSeconds:0.0} s"); sw.Restart();
-            var drives = core.FindDrives(all);
-            Console.WriteLine($"time: drives {sw.Elapsed.TotalSeconds:0.0} s"); sw.Restart();
-            var mounts = core.FindMotorMounts(all);
+            var allMounts = core.FindMotorMounts(all, withTaken: true);
             Console.WriteLine($"time: mounts {sw.Elapsed.TotalSeconds:0.0} s"); sw.Restart();
+            var drives = core.FindDrives(all.Concat(allMounts.Select(core.MotorShaft)).ToList());   // as the add-in: motor shafts drive too
+            Console.WriteLine($"time: drives {sw.Elapsed.TotalSeconds:0.0} s"); sw.Restart();
+            var mounts = allMounts.Where(m => !m.Taken).ToList();
             var stacks = all.Where(s => !s.Filled).ToList();
             Console.WriteLine($"{stacks.Count} stacks, {drives.Count} drives in {sw.Elapsed.TotalSeconds:0.0} s");
             var cards = new Cards(core, s => Console.WriteLine("SAY " + s));
@@ -315,7 +319,7 @@ static class Program
                 var rims = d.Circles.Select(c => core.DriveRim(c, plate)).ToList();
                 var libs = d.Teeth.Select(z => core.LibraryPulleys(prof, z, "5mm hex").FirstOrDefault() is Part pp ? core.Lib.AbsPath(pp) : null).ToList();
                 Console.WriteLine("twin libs: " + string.Join(", ", libs.Select(x => x == null ? "none" : System.IO.Path.GetFileName(x))));
-                core.CommitPulleys(rims, prof, d.Teeth, Core.Bores.First(x => x.Name == "5mm hex"), 9, libs, d.LengthMm);
+                core.CommitPulleys(rims, prof, d.Teeth, rims.Select(_ => Core.Bores.First(x => x.Name == "5mm hex")).ToList(), 9, libs, d.LengthMm);
                 var revs = def.Occurrences.Cast<ComponentOccurrence>().Where(x => x.Name.StartsWith("REV-41")).ToList();
                 foreach (var ro in revs)
                 {

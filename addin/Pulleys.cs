@@ -35,6 +35,7 @@ namespace ShaperAddIn
         public double SpacerMm;        // generated pulleys: a boss this tall on both faces, around the bore
         public string LibA, LibB;      // library pulley file, or null to generate
         public double MidA = double.NaN, MidB = double.NaN;   // cm out from each rim's plate face to the pulley's middle (its layout sketch); NaN: back on the face
+        public Bore BoreA, BoreB;      // a pulley's own bore when it differs from Bore (one on a motor shaft)
     }
 
     public partial class Core
@@ -365,12 +366,12 @@ namespace ShaperAddIn
         }
 
         // Where a pulley sits on a rim: its back against the plate face, axis out of the hole.
-        Placed PlacePulley(string libPath, BeltPlan p, int teeth, HoleInfo h)
+        Placed PlacePulley(string libPath, BeltPlan p, int teeth, HoleInfo h, Bore bore = null)
         {
             var outward = Mul(h.Dir, -1);
             if (libPath == null)
             {
-                string path = PulleyFile(p.Belt, teeth, p.Bore, p.WidthMm, p.SpacerMm);
+                string path = PulleyFile(p.Belt, teeth, bore ?? p.Bore, p.WidthMm, p.SpacerMm);
                 return new Placed { Path = path, M = Frame(h.Center, Perp(outward), outward), MidCm = (2 * p.SpacerMm + 2 * FlangeT + p.WidthMm) / 20 };
             }
             return PlaceLibraryDisc(libPath, h);
@@ -422,8 +423,8 @@ namespace ShaperAddIn
             string warn = "";
             if (Math.Abs(Dot(Sub(hb.Center, ha.Center), outward)) > 0.05)
                 warn = "The two rims aren't on the same plane; the belt follows the first one.";
-            var a = Lifted(PlacePulley(p.LibA, p, p.ZA, ha), ha, p.Bore, p.MidA);
-            var b = Lifted(PlacePulley(p.LibB, p, p.ZB, hb), hb, p.Bore, p.MidB);
+            var a = Lifted(PlacePulley(p.LibA, p, p.ZA, ha, p.BoreA), ha, p.BoreA ?? p.Bore, p.MidA);
+            var b = Lifted(PlacePulley(p.LibB, p, p.ZB, hb, p.BoreB), hb, p.BoreB ?? p.Bore, p.MidB);
             var toB = Sub(hb.Center, ha.Center);
             var x = Sub(toB, Mul(outward, Dot(toB, outward)));
             double center = Len(x) * 10;

@@ -31,6 +31,7 @@ namespace ShaperAddIn
         public double[] P, N;            // a point on the axis and its direction
         public List<StackHole> Holes = new();
         public bool Filled;              // hardware already on its axis
+        public string ShaftBore;         // a motor's shaft (one plate, its pulley's or pinion's bore); null for holes
         // per plate along the axis: its narrowest and widest hole on this axis
         public List<List<StackHole>> Plates() => Holes.GroupBy(h => h.Plate).Select(g => g.OrderBy(h => h.R).ToList())
             .OrderBy(g => g.Min(h => h.TLow)).ToList();

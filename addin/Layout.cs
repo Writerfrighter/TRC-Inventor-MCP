@@ -319,7 +319,7 @@ namespace ShaperAddIn
 
         // The belt around pulleys on these rims (all on one plate face), centred on the pulleys' teeth.
         // libs: each pulley's library file or null (generated), as the pulleys were placed.
-        (string Path, Matrix M) LoopBelt(List<Edge> rims, BeltProfile b, List<int> teeth, Bore bore, double widthMm, List<string> libs, double lengthMm, List<double> mids)
+        (string Path, Matrix M) LoopBelt(List<Edge> rims, BeltProfile b, List<int> teeth, List<Bore> bores, double widthMm, List<string> libs, double lengthMm, List<double> mids)
         {
             var h0 = Hole(rims[0]);
             var outward = Mul(h0.Dir, -1);
@@ -328,23 +328,24 @@ namespace ShaperAddIn
             var pts = rims.Select((r, i) => { var c = Sub(Hole(r).Center, h0.Center); return (X: Dot(c, u) * 10, Y: Dot(c, v) * 10, Teeth: teeth[i]); }).ToList();
             double mx = pts.Average(q => q.X), my = pts.Average(q => q.Y);
             pts = pts.OrderBy(q => Math.Atan2(q.Y - my, q.X - mx)).ToList();   // counter-clockwise
-            var first = PlaceOnePulley(rims[0], b, teeth[0], bore, widthMm, libs[0], mids[0]);
+            var first = PlaceOnePulley(rims[0], b, teeth[0], bores[0], widthMm, libs[0], mids[0]);
             double mid = first.Lift + first.MidCm;   // the first pulley's tooth middle
             return (LoopBeltFile(b, pts, widthMm, lengthMm), Frame(Add(h0.Center, Mul(outward, mid - widthMm / 20)), u, outward));
         }
 
-        public List<(string Path, Matrix M)> PreviewPulleys(List<Edge> rims, BeltProfile b, List<int> teeth, Bore bore, double widthMm, List<string> libs, double lengthMm, List<double> mids = null)
+        // bores: each pulley's (a motor shaft's differs from the others)
+        public List<(string Path, Matrix M)> PreviewPulleys(List<Edge> rims, BeltProfile b, List<int> teeth, List<Bore> bores, double widthMm, List<string> libs, double lengthMm, List<double> mids = null)
         {
             mids ??= rims.Select(_ => double.NaN).ToList();
-            return rims.SelectMany((r, i) => Items(PlaceOnePulley(r, b, teeth[i], bore, widthMm, libs[i], mids[i])))
-                .Append(LoopBelt(rims, b, teeth, bore, widthMm, libs, lengthMm, mids)).ToList();
+            return rims.SelectMany((r, i) => Items(PlaceOnePulley(r, b, teeth[i], bores[i], widthMm, libs[i], mids[i])))
+                .Append(LoopBelt(rims, b, teeth, bores, widthMm, libs, lengthMm, mids)).ToList();
         }
 
-        public void CommitPulleys(List<Edge> rims, BeltProfile b, List<int> teeth, Bore bore, double widthMm, List<string> libs, double lengthMm, List<double> mids = null)
+        public void CommitPulleys(List<Edge> rims, BeltProfile b, List<int> teeth, List<Bore> bores, double widthMm, List<string> libs, double lengthMm, List<double> mids = null)
         {
             mids ??= rims.Select(_ => double.NaN).ToList();
-            for (int i = 0; i < rims.Count; i++) CommitDisc(rims[i], PlaceOnePulley(rims[i], b, teeth[i], bore, widthMm, libs[i], mids[i]), libs[i]);
-            var (path, m) = LoopBelt(rims, b, teeth, bore, widthMm, libs, lengthMm, mids);
+            for (int i = 0; i < rims.Count; i++) CommitDisc(rims[i], PlaceOnePulley(rims[i], b, teeth[i], bores[i], widthMm, libs[i], mids[i]), libs[i]);
+            var (path, m) = LoopBelt(rims, b, teeth, bores, widthMm, libs, lengthMm, mids);
             var (doc, asm) = ActiveAssembly();
             Tx(doc, "Shaper: belt", () => asm.Occurrences.Add(Keep(doc, path), m));   // placed exactly where the pulleys put it
         }

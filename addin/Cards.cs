@@ -400,8 +400,9 @@ namespace ShaperAddIn
 
         // Two parallel rims: a belt (or chain) between them. Belts insert a pulley on each rim,
         // from the library when one matches or generated, plus the belt; chains are size info only.
+        // boreA / boreB: a pulley's own bore when it isn't the Bore pill's (one on a motor shaft)
         CardLine BeltLine(Edge e1, Edge e2, double centerMm, double rA, double rB, string type = null, string bore = null,
-                          double midA = double.NaN, double midB = double.NaN)
+                          double midA = double.NaN, double midB = double.NaN, string boreA = null, string boreB = null)
         {
             var allTypes = Core.BeltProfiles.Select(b => b.Name).Concat(Calc.Chains.Keys).ToList();
             var pType = new Pill { Label = "Type", Options = allTypes, Index = Math.Max(0, allTypes.IndexOf(type ?? _core.Setting("belt", "GT2 3mm"))) };
@@ -464,8 +465,8 @@ namespace ShaperAddIn
                 if (chain) { line.Note += " · chains are size info only"; return; }
                 line.Pills.Add(pW);
                 line.Pills.Add(pCots);
-                libA = _core.LibraryPulleys(prof, za, Core.Bores[pBore.Index].Name);   // only COTS that fit the shaft
-                libB = _core.LibraryPulleys(prof, zb, Core.Bores[pBore.Index].Name);
+                libA = _core.LibraryPulleys(prof, za, boreA ?? Core.Bores[pBore.Index].Name);   // only COTS that fit the shaft
+                libB = _core.LibraryPulleys(prof, zb, boreB ?? Core.Bores[pBore.Index].Name);
                 void Src(Pill pill, List<Part> lib)
                 {
                     string keep = pill.Options.ElementAtOrDefault(pill.Index);
@@ -490,6 +491,7 @@ namespace ShaperAddIn
                 LibA = LibPath(libA, pSrcA, GeneratedA()),
                 LibB = LibPath(libB, pSrcB, GeneratedB()),
                 MidA = midA, MidB = midB,
+                BoreA = Core.Bores.FirstOrDefault(x => x.Name == boreA), BoreB = Core.Bores.FirstOrDefault(x => x.Name == boreB),
             };
 
             Update();
@@ -716,8 +718,10 @@ namespace ShaperAddIn
             var times = new List<string>();
             void Lap(string what) { times.Add($"{what} {sw.Elapsed.TotalSeconds:0.00}"); sw.Restart(); }
             var stacks = _core.FindStacks(); Lap("stacks");
-            var drives = _core.FindDrives(stacks); Lap("drives");
-            var mounts = _core.FindMotorMounts(stacks); Lap("mounts");
+            var allMounts = _core.FindMotorMounts(stacks, withTaken: true); Lap("mounts");
+            var shafts = allMounts.Select(m => { try { return _core.MotorShaft(m); } catch (Exception) { return null; } }).Where(x => x != null);
+            var drives = _core.FindDrives(stacks.Concat(shafts).ToList()); Lap("drives");   // pulleys and pinions on motor shafts too
+            var mounts = allMounts.Where(m => !m.Taken).ToList();
             stacks = stacks.Where(s => !s.Filled).ToList();
             var lines = new List<CardLine>();
             int k = 0, skipped = 0;
@@ -855,7 +859,9 @@ namespace ShaperAddIn
                 var ws = new[] { 6, 9, 12, 15, 20, 25, 30 };
                 var pWidth = new Pill { Label = "Width", Options = ws.Select(w => $"{w} mm").ToList(), Index = Array.IndexOf(ws, ws.OrderBy(w => Math.Abs(w - prof.Width)).First()) };
                 var boreNames = Core.Bores.Select(b => b.Name).ToList();
-                var pBoreP = new Pill { Label = "Bore", Options = boreNames, Index = Math.Max(0, boreNames.IndexOf(StackBore(d.A.S) ?? _core.Setting("bore", "8mm REX"))) };
+                var shaftStack = d.Circles.Select(c => c.S).FirstOrDefault(x => x.ShaftBore == null) ?? d.A.S;
+                var pBoreP = new Pill { Label = "Bore", Options = boreNames, Index = Math.Max(0, boreNames.IndexOf(StackBore(shaftStack) ?? _core.Setting("bore", "8mm REX"))) };
+                List<Bore> Bores() => d.Circles.Select(c => c.S.ShaftBore is string mb ? Core.Bores.First(x => x.Name == mb) : Core.Bores[pBoreP.Index]).ToList();
                 var pFrom = new Pill { Label = "Pulleys", Options = { "COTS when in library", "Generated" } };
                 double pitchTeeth = d.LengthMm / prof.Pitch;
                 var pl = new CardLine
@@ -864,33 +870,36 @@ namespace ShaperAddIn
                     Title = $"{Math.Round(pitchTeeth)}T {d.Type} belt around {string.Join(" + ", d.Teeth.Select(z => z + "T"))} pulleys",
                     Note = $"belt pitch length {d.LengthMm:0.#} mm ({pitchTeeth:0.##} teeth)",
                 };
-                string LibFor(int z) => pFrom.Index == 0 && _core.LibraryPulleys(prof, z, Core.Bores[pBoreP.Index].Name).FirstOrDefault() is Part p ? _core.Lib.AbsPath(p) : null;
+                string LibFor(int z, Bore bore) => pFrom.Index == 0 && _core.LibraryPulleys(prof, z, bore.Name).FirstOrDefault() is Part p ? _core.Lib.AbsPath(p) : null;
                 // COTS only when every pulley has one, so their teeth (and the belt) share one plane
-                List<string> Libs() { var l = d.Teeth.Select(LibFor).ToList(); return l.Any(x => x == null) ? l.Select(_ => (string)null).ToList() : l; }
+                List<string> Libs() { var bs = Bores(); var l = d.Teeth.Select((z, i) => LibFor(z, bs[i])).ToList(); return l.Any(x => x == null) ? l.Select(_ => (string)null).ToList() : l; }
                 pl.Changed = _ => { };
                 var mids = d.Circles.Select((c, i) => _core.MidAt(c, rims[i])).ToList();   // pulleys out at their layout sketch
-                pl.Preview = () => _core.PreviewPulleys(rims, prof, d.Teeth, Core.Bores[pBoreP.Index], ws[pWidth.Index], Libs(), d.LengthMm, mids);
+                pl.Preview = () => _core.PreviewPulleys(rims, prof, d.Teeth, Bores(), ws[pWidth.Index], Libs(), d.LengthMm, mids);
                 pl.Commit = () =>
                 {
-                    _core.CommitPulleys(rims, prof, d.Teeth, Core.Bores[pBoreP.Index], ws[pWidth.Index], Libs(), d.LengthMm, mids);
+                    _core.CommitPulleys(rims, prof, d.Teeth, Bores(), ws[pWidth.Index], Libs(), d.LengthMm, mids);
                     return pl.Title;
                 };
                 return pl;
             }
             if (d.Kind == "belt")
             {
-                var l = BeltLine(eA, eB, d.CenterMm, d.A.R * 10, d.B.R * 10, d.Type, StackBore(d.A.S), _core.MidAt(d.A, eA), _core.MidAt(d.B, eB));
+                var l = BeltLine(eA, eB, d.CenterMm, d.A.R * 10, d.B.R * 10, d.Type, StackBore(d.A.S.ShaftBore != null ? d.B.S : d.A.S),
+                                 _core.MidAt(d.A, eA), _core.MidAt(d.B, eB), d.A.S.ShaftBore, d.B.S.ShaftBore);
+                if (d.A.S.ShaftBore != null || d.B.S.ShaftBore != null) l.Note = "motor pulley " + (d.A.S.ShaftBore ?? d.B.S.ShaftBore) + " bore · " + l.Note;
                 if (d.Type == null) l.Note = "no belt type gives whole teeth for these pitch circles · " + l.Note;
                 return l;
             }
             if (d.Type == null)
                 return new CardLine { Kind = "gear", Title = $"Gears on {d.A.R * 20:0.##} + {d.B.R * 20:0.##} mm pitch circles", Error = "No standard gear pitch gives both whole teeth." };
-            string gearBore = StackBore(d.A.S);   // COTS gears that fit the shaft
-            var libA = _core.LibraryGears(d.Module, d.ZA, gearBore);
-            var libB = _core.LibraryGears(d.Module, d.ZB, gearBore);
+            string boreA = StackBore(d.A.S), boreB = StackBore(d.B.S);   // COTS gears that fit each shaft (a motor's pinion its own)
+            string gearBore = boreA == boreB ? boreA : null;
+            var libA = _core.LibraryGears(d.Module, d.ZA, boreA);
+            var libB = _core.LibraryGears(d.Module, d.ZB, boreB);
             if (libA.Count == 0 || libB.Count == 0)   // gears are always COTS
                 return new CardLine { Kind = "gear", Title = $"{d.ZA}T + {d.ZB}T gears, {d.Type}",
-                    Error = $"No COTS {string.Join(" or ", new[] { (libA, d.ZA), (libB, d.ZB) }.Where(x => x.Item1.Count == 0).Select(x => $"{x.Item2}T"))} {d.Type} gear{(gearBore != null ? $" with a {gearBore} bore" : "")} in the library." };
+                    Error = $"No COTS {string.Join(" or ", new[] { (libA, d.ZA, boreA), (libB, d.ZB, boreB) }.Where(x => x.Item1.Count == 0).Select(x => $"{x.Item2}T{(x.Item3 != null ? $" ({x.Item3} bore)" : "")}"))} {d.Type} gear in the library." };
             Pill From(string label, List<Part> lib) => new() { Label = label, Options = lib.Select(p => Short(p.Title)).ToList() };
             var pA = From("A from", libA);
             var pB = From("B from", libB);
@@ -898,7 +907,7 @@ namespace ShaperAddIn
             var pW = new Pill { Label = "Width", Options = widths.Select(w => $"{w:0.##} mm").ToList(), Index = d.Type.Contains("DP") ? 3 : 1 };
             var bores = Core.Bores.Select(b => b.Name).ToList();
             string boreDefault = _core.Setting("system", "metric") == "metric" ? "8mm REX" : "1/2\" hex";
-            var pBore = new Pill { Label = "Bore", Options = bores, Index = Math.Max(0, bores.IndexOf(StackBore(d.A.S) ?? _core.Setting("bore", boreDefault))) };
+            var pBore = new Pill { Label = "Bore", Options = bores, Index = Math.Max(0, bores.IndexOf(gearBore ?? boreA ?? _core.Setting("bore", boreDefault))) };
             var line = new CardLine { Kind = "gear", Pills = { pA, pB, pW, pBore },
                 Title = $"{d.ZA}T + {d.ZB}T gears, {d.Type} · C {d.CenterMm:0.00} mm",
                 Note = "COTS gears from the library" };
@@ -920,6 +929,7 @@ namespace ShaperAddIn
         // Generated pulley/gear bore for a stack: what its bearing takes (null: no bearing hole).
         string StackBore(Stack s)
         {
+            if (s.ShaftBore != null) return s.ShaftBore;
             var h = s.Holes.OrderByDescending(x => x.R).First();
             var b = _core.BearingsForHole(h.R * 20).OrderBy(BoreRank).FirstOrDefault();
             return BoreProfile(b?.Title) switch { "8 mm REX" => "8mm REX", string p => p, null => null };
