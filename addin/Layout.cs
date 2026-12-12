@@ -19,7 +19,6 @@ namespace ShaperAddIn
         public double R;          // cm
         public int Plate;         // the plate whose sketch has it; 0 = an assembly sketch
         public double[] Q;        // its centre on the sketch plane (assembly space): how far out the part goes
-        public bool Shared;       // another pitch circle on its stack: no spacer from it across the gap
     }
 
     public class Drive
@@ -106,11 +105,12 @@ namespace ShaperAddIn
                     skN = U(n);
                 }
                 catch (System.Exception) { return; }
-                var local = new List<(SketchCircle C, PitchCircle P)>();
+                var local = new List<(Point2d O, double R, PitchCircle P)>();   // centre read once: the line loop below asked for it per line
                 foreach (SketchCircle c in sk.SketchCircles)
                 {
                     if (!c.Construction) continue;
-                    var p = sk.SketchToModelSpace(c.CenterSketchPoint.Geometry);
+                    var o2 = c.CenterSketchPoint.Geometry;
+                    var p = sk.SketchToModelSpace(o2);
                     if (toAsm != null) p.TransformBy(toAsm);
                     var q = P(p);
                     // not a hole's own outline (a pinion's pitch circle can be smaller than its motor's hole)
@@ -119,12 +119,13 @@ namespace ShaperAddIn
                     if (s == null) continue;
                     var pc = circles.FirstOrDefault(x => x.S == s && Math.Abs(x.R - c.Radius) < 1e-3);
                     if (pc == null) circles.Add(pc = new PitchCircle { S = s, R = c.Radius, Plate = plate, Q = q });
-                    local.Add((c, pc));
+                    local.Add((o2, c.Radius, pc));
                 }
+                if (local.Count < 2) return;   // no belt without two pitch circles: skip reading every line of the sketch
                 foreach (SketchLine l in sk.SketchLines)
                 {
                     Point2d a = l.StartSketchPoint.Geometry, b = l.EndSketchPoint.Geometry;
-                    var t = local.Where(x => Math.Abs(Dist2d(x.C.CenterSketchPoint.Geometry, a, b) - x.C.Radius) < 0.005)
+                    var t = local.Where(x => Math.Abs(Dist2d(x.O, a, b) - x.R) < 0.005)
                         .Select(x => x.P).Distinct().ToList();
                     if (t.Count != 2 || t[0].S == t[1].S) continue;
                     int k = belts.FindIndex(x => (x.A == t[0] && x.B == t[1]) || (x.A == t[1] && x.B == t[0]));
@@ -133,7 +134,7 @@ namespace ShaperAddIn
                 }
             }
 
-            foreach (var (o, plate) in _plates)
+            foreach (var (o, plate) in _plates.Concat(_others.Select(x => (x, 0))))   // 0: not a plate (as an assembly sketch)
                 foreach (PlanarSketch sk in ((PartComponentDefinition)o.Definition).Sketches)
                     try { Read(sk, o.Transformation, plate); } catch (System.Exception e) { Log.Write($"sketch {sk.Name}: {e.Message}"); }
             foreach (PlanarSketch sk in asm.Sketches)
@@ -295,22 +296,14 @@ namespace ShaperAddIn
             CommitDisc(rim, PlaceGear(libPath, module, teeth, bore, widthMm, Hole(rim), midAt), libPath);
 
         // How far out from the rim's plate face a pitch circle's sketch is (cm), NaN when on the face or behind it.
-        // Also notes the gap from the rim's face to the next plate on the stack, for the spacer that
-        // fills it in front of the part (Lifted); none on a one-plate stack or a shaft shared by two drives.
         public double MidAt(PitchCircle c, Edge rim)
         {
-            if (c == null) return double.NaN;
+            if (c?.Q == null) return double.NaN;
             var h = Hole(rim);
-            var outward = Mul(h.Dir, -1);
-            double t0 = c.S.T(h.Center), sign = Math.Sign(Dot(outward, c.S.N));
-            var ahead = c.S.Holes.SelectMany(x => new[] { x.TLow, x.THigh }).Select(t => (t - t0) * sign).Where(g => g > 0.05).ToList();
-            _farAt[PointKey(h.Center)] = !c.Shared && ahead.Count > 0 ? ahead.Min() : double.NaN;
-            if (c.Q == null) return double.NaN;
-            double d = Dot(Sub(c.Q, h.Center), outward);
+            double d = Dot(Sub(c.Q, h.Center), Mul(h.Dir, -1));
             return d > 0.05 ? d : double.NaN;
         }
 
-        readonly Dictionary<string, double> _farAt = new();
         static string PointKey(double[] p) => string.Join(",", p.Select(v => v.ToString("F4", System.Globalization.CultureInfo.InvariantCulture)));
 
         // A single pulley (for belts around three or more): library part, or generated.
@@ -391,7 +384,6 @@ namespace ShaperAddIn
                 });
             });
             if (libPath != null) AddRecent(libPath);
-            CommitSpacers(rim, h, g);
         }
     }
 }

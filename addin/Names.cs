@@ -107,6 +107,7 @@ namespace ShaperAddIn
             if (Regex.IsMatch(n, @"1/2|1-2|\bhalf\b|\.5\s*(in\s*)?hex|0 500|\b500\b|thunderhex|1/2in")) return "1/2\" hex";
             if (Regex.IsMatch(n, @"5\s*mm\s*hex")) return "5mm hex";
             if (Regex.IsMatch(n, @"\brev-41-|\brev 41 ")) return "5mm hex";
+            if (Regex.IsMatch(n, @"pitsco|tetrix")) return "TETRIX";   // FTC TETRIX hubs: fits no FRC or REX shaft
             if (Sku.IsMatch(System.IO.Path.GetFileNameWithoutExtension(p.path ?? "").Split(' ')[0])) return "8mm REX";   // goBILDA SKU
             if (Regex.IsMatch(n, @"\b217-|\bwcp|\bam-\d")) return "1/2\" hex";
             return null;

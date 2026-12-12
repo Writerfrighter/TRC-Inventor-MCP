@@ -545,7 +545,10 @@ namespace ShaperAddIn
 
         void Forget(CardLine line)
         {
-            foreach (var l in line.Kind == "motor" ? _lineNodes.Keys.ToList() : new List<CardLine> { line })   // a motor's Side moves its screws too
+            var gone = line.Kind == "motor" ? _lineNodes.Keys.ToList()   // a motor's Side moves its screws too
+                : line.Kind is "gear" or "belt" ? _previewItems.Keys.Where(l => l.Kind == "shaftspacer").Append(line).ToList()   // and a drive its shaft's spacers
+                : new List<CardLine> { line };
+            foreach (var l in gone)
             {
                 if (_lineNodes.Remove(l, out var n)) try { n.Delete(); } catch (Exception) { }
                 _previewItems.Remove(l);
@@ -667,7 +670,7 @@ namespace ShaperAddIn
         static readonly (string Kind, string Name)[] GroupOrder =
         {
             ("bearing", "Bearings"), ("shaft", "Shafts"), ("bolt", "Bolts"), ("spacer", "Spacers"), ("gear", "Gears"),
-            ("belt", "Belts & pulleys"), ("motor", "Motors"), ("motorbolt", "Motor screws"),
+            ("belt", "Belts & pulleys"), ("shaftspacer", "Shaft spacers"), ("motor", "Motors"), ("motorbolt", "Motor screws"),
         };
 
         List<AutoGroup> Group(List<CardLine> lines)
@@ -740,11 +743,11 @@ namespace ShaperAddIn
             var stacks = _core.FindStacks(); Lap("stacks");
             var allMounts = _core.FindMotorMounts(stacks, withTaken: true); Lap("mounts");
             var shafts = allMounts.Select(m => { try { return _core.MotorShaft(m); } catch (Exception) { return null; } }).Where(x => x != null);
-            var drives = _core.FindDrives(stacks.Concat(shafts).ToList()); Lap("drives");
-            foreach (var g in drives.SelectMany(d => d.Circles ?? new List<PitchCircle> { d.A, d.B }).GroupBy(c => c.S))
-                foreach (var c in g) c.Shared = g.Count() > 1;   // two parts on one shaft: no spacer across the gap from either   // pulleys and pinions on motor shafts too
+            // a stack on a motor's axis is the motor's shaft: its pitch circle drives from there, not from the plates
+            var drives = _core.FindDrives(stacks.Where(s => !Core.OnMotorAxis(s, allMounts)).Concat(shafts).ToList()); Lap("drives");
+            _core.OnShaft.Clear();
             var mounts = allMounts.Where(m => !m.Taken).ToList();
-            stacks = stacks.Where(s => !s.Filled).ToList();
+            stacks = stacks.Where(s => !s.Filled && !Core.OnMotorAxis(s, allMounts)).ToList();
             var lines = new List<CardLine>();
             int k = 0, skipped = 0;
             foreach (var s in stacks)
@@ -787,6 +790,14 @@ namespace ShaperAddIn
                 l.Changed = p => { if (p != use) inner?.Invoke(p); };
                 l.Pills.Insert(0, use);
                 l.Note = $"from the layout sketch · {l.Note}";
+                lines.Add(l);
+            }
+            // after the drives: their pulleys and gears are placed (OnShaft) by the time these plan
+            foreach (var s in drives.SelectMany(d => d.Circles ?? new List<PitchCircle> { d.A, d.B }).Select(c => c.S).Distinct().Where(s => s.ShaftBore == null))
+            {
+                var l = ShaftSpacerLine(s);
+                var use = new Pill { Label = "Use", Options = { "Yes", "No" } };
+                l.Pills.Insert(0, use);
                 lines.Add(l);
             }
             Lap("lines");
@@ -908,7 +919,7 @@ namespace ShaperAddIn
             if (d.Kind == "belt")
             {
                 var l = BeltLine(eA, eB, d.CenterMm, d.A.R * 10, d.B.R * 10, d.Type, StackBore(d.A.S.ShaftBore != null ? d.B.S : d.A.S),
-                                 _core.MidAt(d.A, eA), _core.MidAt(d.B, eB), d.A.S.ShaftBore, d.B.S.ShaftBore, fixedTeeth: d.Type != null);
+                                 _core.MidAt(d.A, eA), _core.MidAt(d.B, eB), StackBore(d.A.S), StackBore(d.B.S), fixedTeeth: d.Type != null);   // each pulley its own shaft's bore
                 if (d.A.S.ShaftBore != null || d.B.S.ShaftBore != null) l.Note = "motor pulley " + (d.A.S.ShaftBore ?? d.B.S.ShaftBore) + " bore · " + l.Note;
                 if (d.Type == null) l.Note = "no belt type gives whole teeth for these pitch circles · " + l.Note;
                 return l;
@@ -948,12 +959,33 @@ namespace ShaperAddIn
             return line;
         }
 
+        // Spacers on a shaft around its pulleys and gears (WCP stacks on hex), planned after its drives.
+        internal CardLine ShaftSpacerLine(Stack s)
+        {
+            var bore = Core.Bores.FirstOrDefault(b => b.Name == StackBore(s));
+            var line = new CardLine { Kind = "shaftspacer", Title = $"Shaft spacers, {bore?.Name ?? "round"}", Note = "around the pulleys and gears on the shaft" };
+            line.Preview = () =>
+            {
+                var (rim, sp) = _core.ShaftSpacers(s, bore);
+                line.Note = sp.Count == 0 ? "nothing to fill" : string.Join(" + ", sp.Select(x => System.IO.Path.GetFileNameWithoutExtension(x.Path).Replace(" Plastic Spacer", "")));
+                return rim == null ? new() : sp.SelectMany(x => _core.PreviewSpacerAt(rim, s.N, x.Path, x.AtCm)).ToList();
+            };
+            line.Commit = () =>
+            {
+                var (rim, sp) = _core.ShaftSpacers(s, bore);
+                foreach (var (path, at) in sp) _core.CommitSpacer(rim, s.N, path, at);
+                return $"{sp.Count} shaft spacers";
+            };
+            return line;
+        }
+
         // Generated pulley/gear bore for a stack: what its bearing takes (null: no bearing hole).
         string StackBore(Stack s)
         {
             if (s.ShaftBore != null) return s.ShaftBore;
-            var h = s.Holes.OrderByDescending(x => x.R).First();
-            var b = _core.BearingsForHole(h.R * 20).OrderBy(BoreRank).FirstOrDefault();
+            // the best bearing any of its holes takes; a tie goes to the smaller hole (a seat, not a clearance hole)
+            var b = s.Holes.Select(x => x.R * 20).Distinct().OrderBy(d => d)
+                .SelectMany(d => _core.BearingsForHole(d)).OrderBy(BoreRank).FirstOrDefault();
             return BoreProfile(b?.Title) switch { "8 mm REX" => "8mm REX", string p => p, null => null };
         }
 

@@ -124,12 +124,15 @@ namespace ShaperAddIn
                         foreach (var (pc, cr, R, holes) in FacePatterns(rims.Select(x => (x.C, x.R)), 3))
                         {
                         if (mounts.Any(m => LineDist(m.C, m.Out, pc) < 0.01 && Len(Sub(m.C, pc)) < 2 && Math.Abs(m.R - R) < 0.02)) continue;   // the same ring seen from the plate's other face
-                        var center = rims.First(x => Len(Sub(x.C, pc)) < 1e-6 && Math.Abs(x.R - cr) < 1e-6).E;
+                        var center = Px<Edge>(o, rims.First(x => Len(Sub(x.C, pc)) < 1e-6 && Math.Abs(x.R - cr) < 1e-6).E);
+                        HoleInfo ch;
+                        try { ch = Hole(center); }
+                        catch (ShaperException) { continue; }   // the centre circle isn't a through hole (a counterbore or boss edge)
                         var m = new MotorMount
                         {
-                            PlateName = o.Name, Center = center, PlateFace = f, C = pc, R = R, CenterR = cr,
-                            Out = Mul(Hole(center).Dir, -1),
-                            Holes = holes.Select(h => rims.First(x => Len(Sub(x.C, h)) < 1e-6)).Select(x => (x.E, x.C)).ToList(),
+                            PlateName = o.Name, Center = center, PlateFace = Px<Face>(o, f), C = pc, R = R, CenterR = cr,
+                            Out = Mul(ch.Dir, -1),
+                            Holes = holes.Select(h => rims.First(x => Len(Sub(x.C, h)) < 1e-6)).Select(x => (Px<Edge>(o, x.E), x.C)).ToList(),
                         };
                         // the motor body goes away from the other plates
                         var others = mids.Where(x => x.Plate != plate).ToList();
@@ -139,7 +142,10 @@ namespace ShaperAddIn
                         if (withTaken || !m.Taken) mounts.Add(m);
                         }
                     }
-            return mounts;
+            // two mounts on one plate closer than a motor is wide (alternate or slotted patterns): one motor,
+            // on the one with the most holes (the spindexer plate got two NEOs inside each other)
+            return mounts.Where(m => !mounts.Any(o => o != m && o.PlateName == m.PlateName && Len(Sub(o.C, m.C)) < 2.4 * Math.Max(o.R, m.R)
+                && (o.Holes.Count > m.Holes.Count || (o.Holes.Count == m.Holes.Count && mounts.IndexOf(o) < mounts.IndexOf(m))))).ToList();
         }
 
         // A motor's shaft as a stack through its one plate, so a pitch circle sketched on it makes a

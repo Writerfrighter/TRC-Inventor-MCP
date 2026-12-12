@@ -122,7 +122,6 @@ namespace ShaperAddIn
         {
             yield return (g.Path, g.M);
             if (g.Twin != null) yield return (g.Path, g.Twin);
-            foreach (var s in g.Spacers) yield return (s.Path, s.M);
         }
 
         // ------------------------------------------------------------------ generated parts
@@ -334,13 +333,36 @@ namespace ShaperAddIn
             public int AxisIndex = 2;      // the part's own axis (work axis index - 1); -1 = not through its origin
             public Matrix Twin;            // a second, flipped copy (a pulley made of two ends), or null
             public double Lift;            // cm off the plate face (out to its layout sketch)
-            public List<(string Path, double AtCm, Matrix M)> Spacers = new();   // behind it (lifted) and in front to the far plate
         }
 
-        // Its spacers: from the plate out to it (at its sketch), and from its front to the far plate.
-        void CommitSpacers(Edge rim, HoleInfo h, Placed g)
+        // Pulleys, gears and bearings placed on shafts (this auto run): back face, outward direction, width (cm).
+        public readonly Dictionary<string, (double[] Back, double[] Dir, double Len, bool Bearing)> OnShaft = new();
+
+        // Spacers filling a shaft between its two plates around the pulleys and gears on it: plate to part
+        // and part to part, so nothing slides. Measured from the low plate's inside rim along s.N.
+        public (Edge Rim, List<(string Path, double AtCm)> Spacers) ShaftSpacers(Stack s, Bore bore)
         {
-            foreach (var s in g.Spacers) CommitSpacer(rim, Mul(h.Dir, -1), s.Path, s.AtCm);
+            var none = ((Edge)null, new List<(string, double)>());
+            var parts = OnShaft.Values.Where(p => Len(Sub(Sub(p.Back, s.P), Mul(s.N, s.T(p.Back)))) < 0.05)
+                .Select(p => { double t = s.T(p.Back), e = t + p.Len * Math.Sign(Dot(p.Dir, s.N)); return (Lo: Math.Min(t, e), Hi: Math.Max(t, e), p.Bearing); })
+                .OrderBy(p => p.Lo).ToList();
+            var drives = parts.Where(p => !p.Bearing).ToList();
+            var plates = s.Plates();
+            if (drives.Count == 0 || plates.Count < 2) return none;
+            var low = plates.LastOrDefault(p => p.Max(h => h.THigh) <= drives.Min(x => x.Lo) + 0.01);
+            var high = plates.FirstOrDefault(p => p.Min(h => h.TLow) >= drives.Max(x => x.Hi) - 0.01);
+            if (low == null || high == null) return none;
+            var rim = low.OrderByDescending(h => h.THigh).First();
+            double f0 = rim.THigh, f1 = high.Min(h => h.TLow), at = f0;
+            var spacers = new List<(string, double)>();
+            // bearings standing into the gap count too: the stack starts and ends at them
+            foreach (var p in parts.Where(p => p.Hi > f0 && p.Lo < f1).Append((Lo: f1, Hi: 0.0, Bearing: false)))
+            {
+                if (p.Lo - at >= 0.03)
+                    foreach (var (path, len) in SpacerStack(bore, p.Lo - at)) { spacers.Add((path, at - f0)); at += len; }
+                at = Math.Max(at, p.Hi);
+            }
+            return (rim.High, spacers);
         }
 
         // WCP acetal spacers (wcproducts.com/products/plastic-washers), thickest first:
@@ -352,25 +374,19 @@ namespace ShaperAddIn
             (1 / 16.0, "1/16\"", "WCP-0787", "WCP-0956"), (1 / 32.0, "1/32\"", "WCP-0786", "WCP-0955"),
         };
 
-        // Spacers filling lenCm from atCm out from the plate face. 1/2" and 3/8" hex: a stack of WCP spacers,
-        // thickest first, what's left under 1/32" as play. Other bores: one spacer cut to length.
-        void AddSpacers(Placed g, HoleInfo h, Bore bore, double atCm, double lenCm)
+        // Spacers filling lenCm (path, length cm). 1/2" and 3/8" hex: a stack of WCP spacers, thickest
+        // first, what's left under 1/32" as play. Other bores: one spacer cut to length.
+        IEnumerable<(string Path, double LenCm)> SpacerStack(Bore bore, double lenCm)
         {
-            var outward = Mul(h.Dir, -1);
-            void One(string path, double len)
-            {
-                g.Spacers.Add((path, atCm, Frame(Add(h.Center, Mul(outward, atCm)), Perp(outward), outward)));
-                atCm += len;
-            }
             bool half = bore?.Name == "1/2\" hex";
             if (!half && bore?.Name != "3/8\" hex")
             {
                 var (id, od) = ShaftSpacer(bore);
-                One(SpacerFile(id, od, Math.Round(lenCm * 10, 2)), lenCm);
-                return;
+                yield return (SpacerFile(id, od, Math.Round(lenCm * 10, 2)), lenCm);
+                yield break;
             }
             foreach (var w in WcpSpacers)
-                for (double t = w.In * 2.54; lenCm >= t - 1e-4; lenCm -= t) One(WcpSpacerFile(w, half), t);
+                for (double t = w.In * 2.54; lenCm >= t - 1e-4; lenCm -= t) yield return (WcpSpacerFile(w, half), t);
         }
 
         string WcpSpacerFile((double In, string Label, string Half, string ThreeEighths) w, bool half)
@@ -404,7 +420,7 @@ namespace ShaperAddIn
         };
 
         // A pulley or gear whose layout sketch is out in the gap: its middle on the sketch plane
-        // (midAt cm out from the plate face) and a spacer from the face to its back.
+        // (midAt cm out from the plate face). Where it sits goes in OnShaft, for its shaft's spacer line.
         Placed Lifted(Placed g, HoleInfo h, Bore bore, double midAt)
         {
             var outward = Mul(h.Dir, -1);
@@ -416,12 +432,9 @@ namespace ShaperAddIn
                 g.M.TransformBy(t);
                 g.Twin?.TransformBy(t);
                 g.Lift = lift;
-                AddSpacers(g, h, bore, 0, lift);
             }
-            // the other side: a spacer from its front to the far plate (MidAt measured the gap), so it can't slide
-            double front = g.Lift + (g.Twin != null ? 4 : 2) * g.MidCm;
-            if (_farAt.TryGetValue(PointKey(h.Center), out var far) && far - front >= 0.03)
-                AddSpacers(g, h, bore, front, far - front);
+            OnShaft[PointKey(h.Center) + "|" + midAt.ToString("F3", CultureInfo.InvariantCulture)] =
+                (Add(h.Center, Mul(outward, g.Lift)), outward, 2 * g.MidCm, false);   // a REV pair: MidCm already spans both ends
             return g;
         }
 
@@ -435,6 +448,28 @@ namespace ShaperAddIn
                 return new Placed { Path = path, M = Frame(h.Center, Perp(outward), outward), MidCm = (2 * p.SpacerMm + 2 * FlangeT + p.WidthMm) / 20 };
             }
             return PlaceLibraryDisc(libPath, h);
+        }
+
+        // Angle (rad, about axis) from Perp(axis) to the normal of a bore flat (the nearest flat face within
+        // 10 mm of the axis), or null for a round bore. Every hex Shaper places has a flat normal on
+        // Perp(axis): turning a library part by -angle lines its bore up with the shaft.
+        readonly Dictionary<string, double?> _boreFlat = new(StringComparer.OrdinalIgnoreCase);
+        double? BoreFlat(string path, double[] c, double[] axis)
+        {
+            if (_boreFlat.TryGetValue(path, out var known)) return known;
+            double[] px = Perp(axis), py = Cross(axis, px);
+            double best = 1.0;
+            double? turn = null;
+            foreach (var b in BodiesOf(path))
+                foreach (Face f in b.Faces)
+                    if (f.SurfaceType == SurfaceTypeEnum.kPlaneSurface && f.Geometry is Plane pl)
+                    {
+                        var n = new[] { pl.Normal.X, pl.Normal.Y, pl.Normal.Z };
+                        if (Math.Abs(Dot(n, axis)) > 0.01) continue;
+                        double d = Math.Abs(Dot(n, Sub(P(pl.RootPoint), c)));
+                        if (d > 0.1 && d < best) (best, turn) = (d, Math.Atan2(Dot(n, py), Dot(n, px)));
+                    }
+            return _boreFlat[path] = turn;
         }
 
         // A library pulley or gear on a rim: its thinnest box direction is its axis; its back on
@@ -457,6 +492,12 @@ namespace ShaperAddIn
             var c = Mul(Add(lo, hi), 0.5);
             var back = Sub(c, Mul(axis, ext[i] / 2));
             var m = Align(back, axis, h.Center, outward);
+            if (BoreFlat(libPath, c, axis) is double turn)   // a hex bore: its flats turned to the shaft's
+            {
+                var rot = _tg.CreateMatrix();
+                rot.SetToRotation(-turn, Vec(outward), Pt(h.Center));
+                m.TransformBy(rot);
+            }
             Matrix second = null;
             if (twin)   // 180 degrees about a j-direction line through the pulley's axis at the end's boss face
             {           // (i = 0): back to back, its half-ring bosses between the first's. REV's axis isn't the origin.
@@ -562,8 +603,9 @@ namespace ShaperAddIn
                         cons.AddFlushConstraint(bxy, ap, 0.0);
                     }
                     // axis mates slide a library pulley's origin (and the belt with it) onto the hole: put them back
-                    if (p.LibA != null) { oa.Transformation = a.M; obelt.Transformation = belt.M; }
-                    if (p.LibB != null) ob.Transformation = b.M;
+                    // and lifted ones are held only by the axis, so the belt's flush slid one along it: put them back too
+                    if (p.LibA != null || a.Lift > 0) { oa.Transformation = a.M; obelt.Transformation = belt.M; }
+                    if (p.LibB != null || b.Lift > 0) ob.Transformation = b.M;
                     foreach (var (pl, h) in new[] { (a, ha), (b, hb) })   // a pulley's second end, back to back with the first
                         if (pl.Twin != null)
                         {
@@ -576,7 +618,6 @@ namespace ShaperAddIn
             });
             if (p.LibA != null) AddRecent(p.LibA);
             if (p.LibB != null) AddRecent(p.LibB);
-            foreach (var (pl, rim, h) in new[] { (a, p.EA, ha), (b, p.EB, hb) }) CommitSpacers(rim, h, pl);
             return warn;
         }
     }

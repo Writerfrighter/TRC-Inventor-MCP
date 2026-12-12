@@ -106,13 +106,14 @@ static class Program
             {
                 var lay = cd.Sketches.Add(cd.WorkPlanes[3]);
                 lay.Name = "Layout";
-                void Circle((double X, double Y) c, double r) => lay.SketchCircles.AddByCenterRadius(tg.CreatePoint2d(c.X, c.Y), r).Construction = true;
+                var on = lay;   // the sketch Circle and Tangent draw in
+                void Circle((double X, double Y) c, double r) => on.SketchCircles.AddByCenterRadius(tg.CreatePoint2d(c.X, c.Y), r).Construction = true;
                 // outer tangent of two circles on the side of `side` (+1 / -1)
                 void Tangent((double X, double Y) a, double ra, (double X, double Y) b, double rb, int side)
                 {
                     double dx = b.X - a.X, dy = b.Y - a.Y, d = Math.Sqrt(dx * dx + dy * dy), k = (ra - rb) / d, h = side * Math.Sqrt(1 - k * k);
                     double ux = k * dx / d - h * dy / d, uy = k * dy / d + h * dx / d;
-                    lay.SketchLines.AddByTwoPoints(tg.CreatePoint2d(a.X + ra * ux, a.Y + ra * uy), tg.CreatePoint2d(b.X + rb * ux, b.Y + rb * uy));
+                    on.SketchLines.AddByTwoPoints(tg.CreatePoint2d(a.X + ra * ux, a.Y + ra * uy), tg.CreatePoint2d(b.X + rb * ux, b.Y + rb * uy));
                 }
                 // the gears' sketch is on a plane 20 mm out from the plate's inside face: they go there, spacers behind
                 var gwp = cd.WorkPlanes.AddByPlaneAndOffset(cd.WorkPlanes[3], 0.635 + 2.0);
@@ -129,6 +130,14 @@ static class Program
                 Tangent(neo, Gt2(18), bearings[7], Gt2(36), 1); Tangent(neo, Gt2(18), bearings[7], Gt2(36), -1);
                 foreach (var (c, r) in tri) Circle(c, r);
                 for (int i = 0; i < 3; i++) Tangent(tri[i].Item1, tri[i].Item2, tri[(i + 1) % 3].Item1, tri[(i + 1) % 3].Item2, -1);
+                // stacked: a GT2 22T + 22T belt 36 mm out, on the shafts of the 30T gear and the HTD 20T pulley
+                // (22T: a 24T belt passes 1 mm from the 48T gear's shaft spacers; 18T has no room for a 1/2" hex)
+                var bwp = cd.WorkPlanes.AddByPlaneAndOffset(cd.WorkPlanes[3], 0.635 + 3.6);
+                bwp.Visible = false;
+                on = cd.Sketches.Add(bwp);
+                on.Name = "Belt layout 2";
+                Circle(bearings[0], Gt2(22)); Circle(bearings[2], Gt2(22));
+                Tangent(bearings[0], Gt2(22), bearings[2], Gt2(22), 1); Tangent(bearings[0], Gt2(22), bearings[2], Gt2(22), -1);
             }
             doc.SaveAs(path, false);
             doc.Close(true);
@@ -258,7 +267,37 @@ static class Program
         {
             var def = asm.ComponentDefinition;
             var tg = app.TransientGeometry;
-            if (!demo) {
+            if (!demo && args[0].EndsWith(".iam", StringComparison.OrdinalIgnoreCase))
+            {   // AutoTest <assembly.iam> - [commit]: its own parts (plates etc.), where they are, without its
+                // library and Content Center hardware, in this scratch assembly, for Shaper to put the hardware back
+                // (inserting into the real one would write "Shaper Parts" into the team's repo)
+                bool wasOpen = app.Documents.Cast<Document>().Any(d => string.Equals(d.FullFileName, args[0], StringComparison.OrdinalIgnoreCase));
+                app.SilentOperation = true;   // no Resolve Link or migration dialogs: they'd wait for a click
+                AssemblyDocument src;
+                try { src = (AssemblyDocument)app.Documents.Open(args[0], false); }
+                finally { app.SilentOperation = false; }
+                int copied = 0, hardware = 0, missing = 0;
+                foreach (ComponentOccurrence so in src.ComponentDefinition.Occurrences.AllLeafOccurrences)
+                {
+                    string f;
+                    try { if (so.Suppressed) continue; f = ((Document)so.Definition.Document).FullFileName; }
+                    catch (Exception) { missing++; continue; }   // a part Inventor can't find
+                    if (System.Text.RegularExpressions.Regex.IsMatch(f, @"\\CADLibrary\\|Content Center|\\Shaper Parts\\|\\Shaper\\generated\\", System.Text.RegularExpressions.RegexOptions.IgnoreCase))
+                    { hardware++; continue; }
+                    def.Occurrences.Add(f, so.Transformation);
+                    copied++;
+                }
+                Console.WriteLine($"copied {copied} parts of {System.IO.Path.GetFileName(args[0])}; left out {hardware} hardware, {missing} missing");
+                if (!wasOpen) src.Close(true);
+                if (args.Length > 2 && args[2] == "save")   // keep the stripped copy in %TEMP%, for `report` in-process timing
+                {
+                    string keep = System.IO.Path.Combine(System.IO.Path.GetTempPath(), "shaper-test", "stripped_" + System.IO.Path.GetFileName(args[0]));
+                    asm.SaveAs(keep, false);
+                    Console.WriteLine("saved " + keep);
+                    return 0;
+                }
+            }
+            else if (!demo) {
             var a = def.Occurrences.Add(args[0], tg.CreateMatrix());
             var box = a.RangeBox;
             double[] ext = { box.MaxPoint.X - box.MinPoint.X, box.MaxPoint.Y - box.MinPoint.Y, box.MaxPoint.Z - box.MinPoint.Z };
@@ -275,13 +314,23 @@ static class Program
             Console.WriteLine($"time: stacks {sw.Elapsed.TotalSeconds:0.0} s"); sw.Restart();
             var allMounts = core.FindMotorMounts(all, withTaken: true);
             Console.WriteLine($"time: mounts {sw.Elapsed.TotalSeconds:0.0} s"); sw.Restart();
-            var drives = core.FindDrives(all.Concat(allMounts.Select(core.MotorShaft)).ToList());   // as the add-in: motor shafts drive too
+            var drives = core.FindDrives(all.Where(s => !Core.OnMotorAxis(s, allMounts)).Concat(allMounts.Select(core.MotorShaft)).ToList());   // as the add-in: motor shafts drive too
             Console.WriteLine($"time: drives {sw.Elapsed.TotalSeconds:0.0} s"); sw.Restart();
             var mounts = allMounts.Where(m => !m.Taken).ToList();
-            var stacks = all.Where(s => !s.Filled).ToList();
+            var stacks = all.Where(s => !s.Filled && !Core.OnMotorAxis(s, allMounts)).ToList();
+            Console.WriteLine($"{all.Count} stacks found, {all.Count - stacks.Count} already filled");
             Console.WriteLine($"{stacks.Count} stacks, {drives.Count} drives in {sw.Elapsed.TotalSeconds:0.0} s");
             var cards = new Cards(core, s => Console.WriteLine("SAY " + s));
-            var lines = stacks.SelectMany(s => cards.StackLines(s).Select(l => (s, l))).ToList();
+            core.OnShaft.Clear();
+            var lines = stacks.SelectMany(s =>
+            {
+                var t0 = System.Diagnostics.Stopwatch.StartNew();
+                var made = cards.StackLines(s);
+                if (t0.Elapsed.TotalSeconds > 0.5)
+                    Console.WriteLine($"slow stack ({t0.Elapsed.TotalSeconds:0.0} s): {s.Holes.Count} holes of {s.Holes.Max(h => h.R) * 20:0.##} mm, {s.Plates().Count} plates, span {(s.Holes.Max(h => h.THigh) - s.Holes.Min(h => h.TLow)) * 10:0} mm: "
+                        + string.Join("; ", made.Select(l => l.Kind + (l.Error != null ? " ERROR" : ""))));
+                return made.Select(l => (s, l));
+            }).ToList();
             Console.WriteLine($"time: stack lines {sw.Elapsed.TotalSeconds:0.0} s"); sw.Restart();
             foreach (var mm in mounts)
             {
@@ -304,10 +353,13 @@ static class Program
                 Console.WriteLine($"   [{l.Kind}] {l.Title} | {l.Note} | {string.Join(", ", l.Pills.Select(p => p.Label + "=" + p.Value))}" + (l.Error != null ? " | ERROR " + l.Error : ""));
                 lines.Add((d.A.S, l));
             }
+            // as the add-in: a spacer line per driven shaft, after its drives
+            foreach (var s in drives.SelectMany(d => d.Circles ?? new System.Collections.Generic.List<PitchCircle> { d.A, d.B }).Select(c => c.S).Distinct().Where(s => s.ShaftBore == null))
+                lines.Add((s, cards.ShaftSpacerLine(s)));
             foreach (var g in lines.GroupBy(x => x.s))
             {
                 var s = g.Key;
-                Console.WriteLine($"stack: {s.Holes.Count} holes, {string.Join("/", s.Holes.Select(h => $"{h.R * 20:0.##}").Distinct())} mm");
+                Console.WriteLine(s == null ? "no stack:" : $"stack: {s.Holes.Count} holes, {string.Join("/", s.Holes.Select(h => $"{h.R * 20:0.##}").Distinct())} mm");
                 foreach (var (_, l) in g)
                     Console.WriteLine($"   [{l.Kind}] {l.Title} | {l.Note} | {string.Join(", ", l.Pills.Select(p => p.Label + "=" + p.Value))}" + (l.Error != null ? " | ERROR " + l.Error : ""));
             }
@@ -379,6 +431,20 @@ static class Program
                         Console.WriteLine($"   {occ.Name}: box {rb.MinPoint.X * 10:0.#},{rb.MinPoint.Y * 10:0.#},{rb.MinPoint.Z * 10:0.#} .. {rb.MaxPoint.X * 10:0.#},{rb.MaxPoint.Y * 10:0.#},{rb.MaxPoint.Z * 10:0.#} mm");
                     }
                 Console.WriteLine($"constraints {def.Constraints.Count}, unhealthy {bad}");
+                {   // overlaps, except threaded parts (threads aren't modeled, so a screw always overlaps its hole)
+                    var everything = app.TransientObjects.CreateObjectCollection();
+                    foreach (ComponentOccurrence occ in def.Occurrences) everything.Add(occ);
+                    static bool Threaded(string n) => System.Text.RegularExpressions.Regex.IsMatch(n, "screw|nut|bolt|button head|motor|neo", System.Text.RegularExpressions.RegexOptions.IgnoreCase);
+                    var hits = new System.Collections.Generic.List<InterferenceResult>();
+                    try
+                    {
+                        hits = def.AnalyzeInterference(everything).Cast<InterferenceResult>()
+                            .Where(r => !Threaded(r.OccurrenceOne.Name) && !Threaded(r.OccurrenceTwo.Name) && r.Volume * 1000 > 0.5).ToList();
+                    }
+                    catch (Exception e) { Console.WriteLine("overlap check failed: " + e.Message); }
+                    Console.WriteLine($"overlaps over 0.5 mm3 (not screws): {hits.Count}");
+                    foreach (var r in hits.Take(40)) Console.WriteLine($"   OVERLAP {r.OccurrenceOne.Name} x {r.OccurrenceTwo.Name}: {r.Volume * 1000:0.#} mm3");
+                }
                 if (demo)
                 {
                     foreach (ComponentOccurrence occ in def.Occurrences)

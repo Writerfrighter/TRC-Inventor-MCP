@@ -55,6 +55,21 @@ namespace ShaperAddIn
             return n;
         }
 
+        // A plate: flat (thinnest side under 40 mm, the next at least four times that; a 33 mm filler block
+        // between plates is one too). Only plates'
+        // holes make stacks: the team's rollers and stub axles had become "plates" (640 mm shafts through the
+        // intake's rollers), and reading them cost seconds each (Inventor loads a part's geometry when first asked).
+        static bool ThinFlat(ComponentOccurrence o)
+        {
+            try
+            {
+                var b = ((PartComponentDefinition)o.Definition).RangeBox;
+                var e = new[] { b.MaxPoint.X - b.MinPoint.X, b.MaxPoint.Y - b.MinPoint.Y, b.MaxPoint.Z - b.MinPoint.Z }.OrderBy(x => x).ToArray();
+                return e[0] <= 4.0 && e[1] >= 4 * e[0];
+            }
+            catch (System.Exception) { return true; }
+        }
+
         // The assembly's own parts (plates, numbered from 1) and the boxes of its hardware.
         (List<(ComponentOccurrence O, int Plate)> Plates, List<(double[] Lo, double[] Hi)> Hardware) Parts(AssemblyComponentDefinition asm)
         {
@@ -69,11 +84,13 @@ namespace ShaperAddIn
                     file = ((Document)o.Definition.Document).FullFileName;
                 }
                 catch (System.Exception) { continue; }
-                if (IsHardware(file) || o.DefinitionDocumentType != DocumentTypeEnum.kPartDocumentObject)
-                {
+                string kind = Library.Classify(IOPath.GetFileNameWithoutExtension(file), "").Kind;
+                if (IsHardware(file) || o.DefinitionDocumentType != DocumentTypeEnum.kPartDocumentObject || (kind != "other" && kind != "bracket"))
+                {   // library hardware, and the team's own pulleys, spacers, stub axles...: already on their axis
                     try { hardware.Add((P(o.RangeBox.MinPoint), P(o.RangeBox.MaxPoint))); } catch (System.Exception) { }
                     continue;
                 }
+                if (!ThinFlat(o)) { _others.Add(o); continue; }   // rollers, filler blocks: no stacks from their holes; their sketches still count
                 plates.Add((o, plates.Count + 1));
             }
             return (plates, hardware);
@@ -81,18 +98,35 @@ namespace ShaperAddIn
 
         List<(double[] Lo, double[] Hi)> _hardware = new();
         List<(ComponentOccurrence O, int Plate)> _plates = new();
-        // per plate: its flat faces and the round holes in them (each face's inner-loop circles),
-        // read once per auto run; checking rims face by face was quadratic in COM calls
-        Dictionary<int, List<(Face F, List<(Edge E, double[] C, double R)> Rims)>> _faceHoles = new();
-
-        List<(Face F, List<(Edge E, double[] C, double R)> Rims)> FaceHoles(ComponentOccurrence o, int plate)
+        List<ComponentOccurrence> _others = new();   // the assembly's own thick parts: not plates, but may hold layout sketches
+        // A part's round holes in its own space, read once per saved version of the file: reading through an
+        // occurrence costs a proxy per face and edge, and a plate used twice (left and right) is read once.
+        sealed class PartHoles
         {
-            if (_faceHoles.TryGetValue(plate, out var known)) return known;
-            var list = new List<(Face, List<(Edge, double[], double)>)>();
-            foreach (SurfaceBody b in o.SurfaceBodies)
+            public object Doc;   // the open document its faces belong to: closed and reopened, they're stale
+            public List<(Face F, List<(Edge E, double[] C, double R)> Rims)> Faces = new();   // flat faces, their inner-loop circles
+            public List<(Face F, Edge A, Edge B, double[] CA, double[] CB, double[] N, double R)> Through = new();   // round through holes
+        }
+        readonly Dictionary<string, PartHoles> _partHoles = new(StringComparer.OrdinalIgnoreCase);
+
+        PartHoles HolesOf(ComponentOccurrence o)
+        {
+            var doc = (PartDocument)o.Definition.Document;
+            string file = ((Document)doc).FullFileName;
+            string key = file + "|" + (IOFile.Exists(file) ? IOFile.GetLastWriteTimeUtc(file).Ticks : 0);
+            bool dirty = ((Document)doc).Dirty;   // unsaved edits: read it fresh
+            if (!dirty && _partHoles.TryGetValue(key, out var known) && ReferenceEquals(known.Doc, doc)) return known;
+            var ph = new PartHoles { Doc = doc };
+            var cyls = new List<Face>();
+            var sw = System.Diagnostics.Stopwatch.StartNew();
+            int faces = 0;
+            foreach (SurfaceBody b in doc.ComponentDefinition.SurfaceBodies)
                 foreach (Face f in b.Faces)
                 {
-                    if (f.SurfaceType != SurfaceTypeEnum.kPlaneSurface) continue;
+                    faces++;
+                    var type = f.SurfaceType;
+                    if (type == SurfaceTypeEnum.kCylinderSurface) { cyls.Add(f); continue; }
+                    if (type != SurfaceTypeEnum.kPlaneSurface) continue;
                     var rims = new List<(Edge, double[], double)>();
                     foreach (EdgeLoop loop in f.EdgeLoops)
                     {
@@ -100,9 +134,47 @@ namespace ShaperAddIn
                         foreach (Edge e in loop.Edges)
                             if (e.GeometryType == CurveTypeEnum.kCircleCurve && TryCircle(e, out var c, out _, out var r)) rims.Add((e, c, r));
                     }
-                    if (rims.Count > 0) list.Add((f, rims));
+                    if (rims.Count > 0) ph.Faces.Add((f, rims));
                 }
-            return _faceHoles[plate] = list;
+            var holeRims = ph.Faces.SelectMany(x => x.Rims).ToList();
+            foreach (var face in cyls)
+            {
+                double r = ((Cylinder)face.Geometry).Radius;
+                if (r < 0.1 || r > 3.5) continue;   // 2 to 70 mm holes
+                if (!holeRims.Any(x => Math.Abs(x.R - r) < 1e-4)) continue;   // pocket corner fillets: skip before reading their edges
+                var rims = new List<(Edge E, double[] C, double[] N)>();
+                foreach (Edge e in face.Edges)
+                    if (e.GeometryType == CurveTypeEnum.kCircleCurve && TryCircle(e, out var c, out var n, out var er) && Math.Abs(er - r) < 1e-4)
+                        rims.Add((e, c, n));
+                if (rims.Count != 2 || !holeRims.Any(x => Math.Abs(x.R - r) < 1e-4 && Len(Sub(x.C, rims[0].C)) < 1e-4)) continue;   // a whole, through, round hole
+                ph.Through.Add((face, rims[0].E, rims[1].E, rims[0].C, rims[1].C, rims[0].N, r));
+            }
+            if (!dirty) _partHoles[key] = ph;
+            if (sw.Elapsed.TotalSeconds > 0.5)
+                Log.Write($"holes of {IOPath.GetFileName(file)}: {faces} faces, {cyls.Count} cylinders, {ph.Through.Count} through holes in {sw.Elapsed.TotalSeconds:0.0} s");
+            return ph;
+        }
+
+        // An occurrence's placement as plain numbers: points and directions to assembly space.
+        static Func<double[], bool, double[]> Placement(ComponentOccurrence o)
+        {
+            var m = o.Transformation;
+            var t = new double[3, 4];
+            for (int i = 0; i < 3; i++) for (int j = 0; j < 4; j++) t[i, j] = m.Cell[i + 1, j + 1];
+            return (v, point) => Enumerable.Range(0, 3).Select(i => t[i, 0] * v[0] + t[i, 1] * v[1] + t[i, 2] * v[2] + (point ? t[i, 3] : 0)).ToArray();
+        }
+
+        static T Px<T>(ComponentOccurrence o, object native) { o.CreateGeometryProxy(native, out object p); return (T)p; }
+
+        // per plate: its flat faces and the round holes in them (each face's inner-loop circles), centres in
+        // assembly space; the faces and edges are the part's own (Px makes the assembly proxy)
+        Dictionary<int, List<(Face F, List<(Edge E, double[] C, double R)> Rims)>> _faceHoles = new();
+
+        List<(Face F, List<(Edge E, double[] C, double R)> Rims)> FaceHoles(ComponentOccurrence o, int plate)
+        {
+            if (_faceHoles.TryGetValue(plate, out var known)) return known;
+            var place = Placement(o);
+            return _faceHoles[plate] = HolesOf(o).Faces.Select(x => (x.F, x.Rims.Select(r => (r.E, place(r.C, true), r.R)).ToList())).ToList();
         }
 
         // Every stack through two or more plates; Filled when hardware is already on its axis.
@@ -110,37 +182,36 @@ namespace ShaperAddIn
         {
             var (_, asm) = ActiveAssembly();
             var stacks = new List<Stack>();
+            _others.Clear();
             (_plates, _hardware) = Parts(asm);
             _faceHoles.Clear();
+            var native = new Dictionary<StackHole, (ComponentOccurrence O, Face F, Edge Low, Edge High)>();
             foreach (var (o, plate) in _plates)
             {
-                var holeRims = FaceHoles(o, plate).SelectMany(x => x.Rims).ToList();
-                foreach (SurfaceBody b in o.SurfaceBodies)
-                    foreach (Face face in b.Faces)
-                    {
-                        if (face.SurfaceType != SurfaceTypeEnum.kCylinderSurface) continue;
-                        double r = ((Cylinder)face.Geometry).Radius;
-                        if (r < 0.1 || r > 3.5) continue;   // 2 to 70 mm holes
-                        var rims = new List<(Edge E, double[] C, double[] N)>();
-                        foreach (Edge e in face.Edges)
-                            if (e.GeometryType == CurveTypeEnum.kCircleCurve && TryCircle(e, out var c, out var n, out var er) && Math.Abs(er - r) < 1e-4)
-                                rims.Add((e, c, n));
-                        if (rims.Count != 2 || !holeRims.Any(x => Math.Abs(x.R - r) < 1e-4 && Len(Sub(x.C, rims[0].C)) < 1e-4)) continue;   // a whole, through, round hole
-                        var dir = Canonical(rims[0].N);
-                        var h = new StackHole { Plate = plate, PlateName = o.Name, R = r, Face = face };
-                        var s = stacks.FirstOrDefault(x => Math.Abs(Dot(x.N, dir)) > 0.9999 && LineDist(x.P, x.N, rims[0].C) < StackTol);
-                        if (s == null) stacks.Add(s = new Stack { P = rims[0].C, N = dir });
-                        double t0 = s.T(rims[0].C), t1 = s.T(rims[1].C);
-                        (h.Low, h.TLow, h.High, h.THigh) = t0 <= t1 ? (rims[0].E, t0, rims[1].E, t1) : (rims[1].E, t1, rims[0].E, t0);
-                        s.Holes.Add(h);
-                    }
+                var place = Placement(o);
+                foreach (var th in HolesOf(o).Through)
+                {
+                    double[] ca = place(th.CA, true), cb = place(th.CB, true), dir = Canonical(Unit(place(th.N, false)));
+                    var s = stacks.FirstOrDefault(x => Math.Abs(Dot(x.N, dir)) > 0.9999 && LineDist(x.P, x.N, ca) < StackTol);
+                    if (s == null) stacks.Add(s = new Stack { P = ca, N = dir });
+                    var h = new StackHole { Plate = plate, PlateName = o.Name, R = th.R };
+                    double t0 = s.T(ca), t1 = s.T(cb);
+                    (h.TLow, h.THigh) = (Math.Min(t0, t1), Math.Max(t0, t1));
+                    native[h] = (o, th.F, t0 <= t1 ? th.A : th.B, t0 <= t1 ? th.B : th.A);
+                    s.Holes.Add(h);
+                }
             }
             stacks = stacks.Where(s => s.Holes.Select(h => h.Plate).Distinct().Count() >= 2).ToList();
+            foreach (var h in stacks.SelectMany(s => s.Holes))   // assembly proxies only for holes that are in a stack
+            {
+                var (o, f, lo, hi) = native[h];
+                (h.Face, h.Low, h.High) = (Px<Face>(o, f), Px<Edge>(o, lo), Px<Edge>(o, hi));
+            }
             foreach (var s in stacks) s.Filled = Filled(s, _hardware);
             return stacks;
         }
 
-        static double LineDist(double[] p, double[] n, double[] q)
+        public static double LineDist(double[] p, double[] n, double[] q)
         {
             var off = Sub(q, p);
             return Len(Sub(off, Mul(n, Dot(off, n))));
@@ -148,6 +219,10 @@ namespace ShaperAddIn
 
         // Hardware whose box is centred on the axis and covers a point of it inside a plate or in
         // a gap between plates (a spacer).
+        // A stack through a motor mount's centre hole: the motor's own shaft runs there, so no bearing or shaft.
+        public static bool OnMotorAxis(Stack s, IEnumerable<MotorMount> mounts) =>
+            mounts.Any(m => Math.Abs(Dot(s.N, m.Out)) > 0.999 && LineDist(s.P, s.N, m.C) < 0.05);
+
         static bool Filled(Stack s, List<(double[] Lo, double[] Hi)> hardware)
         {
             double rMax = s.Holes.Max(h => h.R);
@@ -289,7 +364,7 @@ namespace ShaperAddIn
             bool half = hex.Name.StartsWith("1/2");
             double flats = half ? 12.7 : 9.525, roundD = half ? 13.75 : 10.25;   // nominal stock; ThunderHex corner circle
             string tap = half ? "1/4-20 UNC" : "10-32 UNF";
-            string path = IOPath.Combine(GeneratedDir, Safe($"Shaft {hex.Name}{(rounded ? " rounded" : "")} x {lenMm:0.#}mm tapped") + ".ipt");
+            string path = IOPath.Combine(GeneratedDir, Safe($"Shaft {hex.Name}{(rounded ? " rounded" : "")} x {lenMm:0.#}mm tapped v2") + ".ipt");
             if (IOFile.Exists(path)) return path;
             double L = lenMm / 10;
             var doc = NewPart();
@@ -299,7 +374,9 @@ namespace ShaperAddIn
                 var xy = cd.WorkPlanes[3];
                 var o = _tg.CreatePoint2d(0, 0);
                 var sk = SketchOn(cd, xy);
-                sk.SketchLines.AddAsPolygon(6, o, _tg.CreatePoint2d(flats / 20, 0), false);
+                // flats square to Y: placed with Align (part Y on Perp(axis)) they line up with the bores of
+                // spacers and pulleys, which are placed with their X there
+                sk.SketchLines.AddAsPolygon(6, o, _tg.CreatePoint2d(0, flats / 20), false);
                 var body = Extrude(cd, sk, L, PartFeatureOperationEnum.kNewBodyOperation);
                 if (rounded)
                 {
@@ -339,6 +416,12 @@ namespace ShaperAddIn
         {
             TryCircle(rim, out var c, out _, out _);
             return new List<(string, Matrix)> { (SpacerFile(idMm, odMm, lenMm), Frame(c, Perp(dir), dir)) };
+        }
+
+        public List<(string Path, Matrix M)> PreviewSpacerAt(Edge rim, double[] dir, string path, double atCm)
+        {
+            TryCircle(rim, out var c, out _, out _);
+            return new List<(string, Matrix)> { (path, Frame(Add(c, Mul(dir, atCm)), Perp(dir), dir)) };
         }
 
         public void CommitSpacer(Edge rim, double[] dir, double idMm, double odMm, double lenMm) =>

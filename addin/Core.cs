@@ -734,6 +734,9 @@ namespace ShaperAddIn
                 try { p.GapMm = p.Grip * 10 - p.H1.Depth * 10 - Hole(e2).Depth * 10; } catch (ShaperException) { }
                 if (p.GapMm < 0.3) p.GapMm = null;
             }
+            // past any screw's length (Content Center's longest are about 6"): say so before searching
+            // every thread's lengths, which took seconds a stack across the intake
+            if (p.Grip * 10 > 160) throw new ShaperException($"{p.Grip * 10:0} mm through: longer than any screw. Use threaded rod or a standoff.");
             double holeMm = p.H1.Radius * 20;
             var fits = Fasteners.Fits(holeMm, sys);
             if (fits.Count == 0) throw new ShaperException($"No screw fits a {holeMm:0.00} mm hole.");
@@ -865,7 +868,26 @@ namespace ShaperAddIn
         public List<(string Path, Matrix M)> PreviewBearing(string path, HoleInfo h)
         {
             var s = GetSeat(path, h.Radius, true, 0.01) ?? throw new ShaperException("That bearing has no edge matching the hole.");
-            return new List<(string, Matrix)> { (path, SeatMatrix(s, h.Center, h.Dir)) };
+            var m = SeatMatrix(s, h.Center, h.Dir);
+            NoteBearing(path, m, h);
+            return new List<(string, Matrix)> { (path, m) };
+        }
+
+        // A bearing's extent along its hole's axis, for the shaft spacers: on a thin plate a flanged
+        // bearing stands into the gap, and the spacers start where it ends, not at the plate face.
+        void NoteBearing(string path, Matrix m, HoleInfo h)
+        {
+            var box = RangeOf(path);
+            double[] lo = P(box.MinPoint), hi = P(box.MaxPoint);
+            double tMin = double.MaxValue, tMax = double.MinValue;
+            for (int i = 0; i < 8; i++)
+            {
+                var p = Pt(new[] { (i & 1) == 0 ? lo[0] : hi[0], (i & 2) == 0 ? lo[1] : hi[1], (i & 4) == 0 ? lo[2] : hi[2] });
+                p.TransformBy(m);
+                double t = Dot(Sub(P(p), h.Center), h.Dir);
+                (tMin, tMax) = (Math.Min(tMin, t), Math.Max(tMax, t));
+            }
+            OnShaft["bearing|" + PointKey(h.Center)] = (Add(h.Center, Mul(h.Dir, tMin)), h.Dir, tMax - tMin, true);
         }
 
         public string CommitBearing(string path, Edge holeEdge)
@@ -873,6 +895,7 @@ namespace ShaperAddIn
             var (doc, asm) = ActiveAssembly();
             var h = Hole(holeEdge);
             var s = GetSeat(path, h.Radius, true, 0.01) ?? throw new ShaperException("That bearing has no edge matching the hole.");
+            NoteBearing(path, SeatMatrix(s, h.Center, h.Dir), h);
             Tx(doc, "Shaper: bearing", () => Anchored(doc, new object[] { holeEdge }, () =>
                 AddSeated(asm, path, s, h.Center, h.Dir, holeEdge)));
             AddRecent(path);
