@@ -1,0 +1,11 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net8.0</TargetFramework>
+    <Nullable>disable</Nullable>
+    <EnableDefaultCompileItems>false</EnableDefaultCompileItems>  <!-- the other test projects live in subfolders -->
+  </PropertyGroup>
+  <ItemGroup>
+    <Compile Include="Program.cs;..\addin\Library.cs;..\addin\Names.cs;..\addin\StoreNames.cs;..\addin\Store.cs;..\addin\Calc.cs" />
+  </ItemGroup>
+</Project>

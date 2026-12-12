@@ -10,3 +10,16 @@ backups/
 *.bak*
 *.plugin
 *-chatgpt.zip
+
+addin/bin/
+addin/obj/
+
+# Shaper add-in test projects: build output, logs, pictures (the store data in addin-test/bin is kept)
+addin-test/*/bin/
+addin-test/*/obj/
+addin-test/obj/
+addin-test/bin/*
+!addin-test/bin/*.json
+addin-test/**/*.log
+addin-test/*.log
+addin-test/auto/pics/

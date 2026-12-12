@@ -1,0 +1,16 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!-- Shaper's C# plate reader (PocketsInventor.ReadPlate) run against a part in a running Inventor,
+       printing what it read and the mirror axes it finds; for comparing with the Python reader. -->
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net8.0-windows</TargetFramework>
+    <UseWindowsForms>true</UseWindowsForms>
+    <PlatformTarget>x64</PlatformTarget>
+    <Nullable>disable</Nullable>
+  </PropertyGroup>
+  <ItemGroup>
+    <Compile Include="..\..\addin\Pockets.cs;..\..\addin\PocketsInventor.cs" />
+    <PackageReference Include="NetTopologySuite" Version="2.5.0" />
+    <Reference Include="Autodesk.Inventor.Interop"><HintPath>C:\Program Files\Autodesk\Inventor 2027\Bin\Public Assemblies\Autodesk.Inventor.Interop.dll</HintPath></Reference>
+  </ItemGroup>
+</Project>

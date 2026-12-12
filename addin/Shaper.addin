@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<Addin Type="Standard">
+  <ClassId>{92ED01A1-D11A-48AB-8AC5-AFBDB551466E}</ClassId>
+  <ClientId>{92ED01A1-D11A-48AB-8AC5-AFBDB551466E}</ClientId>
+  <DisplayName>Shaper</DisplayName>
+  <Description>FRC/FTC assembly tools: bolts, bearings, shafts, belts, assembly check.</Description>
+  <Assembly>ShaperAddIn.dll</Assembly>
+  <LoadOnStartUp>1</LoadOnStartUp>
+  <UserUnloadable>1</UserUnloadable>
+  <Hidden>0</Hidden>
+  <SupportedSoftwareVersionGreaterThan>28..</SupportedSoftwareVersionGreaterThan>
+  <LoadBehavior>0</LoadBehavior>
+</Addin>
