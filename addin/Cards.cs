@@ -322,10 +322,10 @@ namespace ShaperAddIn
             return line;
         }
 
-        CardLine ShaftLine(double[] c1, double[] c2, double[] dir, double spanMm, Edge bore, string prefer = null)
+        CardLine ShaftLine(double[] c1, double[] c2, double[] dir, double spanMm, Edge bore, string prefer = null, double flangeMm = 0)
         {
             // FRC hex shafts are cut from stock, so they're generated to length; FTC uses stock shafts
-            if (Core.Bores.FirstOrDefault(b => b.Hex && b.Name == prefer && !prefer.Contains("mm")) is Bore frc) return CutShaftLine(c1, c2, dir, spanMm, bore, frc);
+            if (Core.Bores.FirstOrDefault(b => b.Hex && b.Name == prefer && !prefer.Contains("mm")) is Bore frc) return CutShaftLine(c1, c2, dir, spanMm, bore, frc, flangeMm);
             var all = _core.ShaftsForSpan(spanMm);
             if (all.Count == 0) return null;
             var profiles = all.GroupBy(Core.Profile).OrderByDescending(g => g.Count()).Select(g => g.Key).ToList();
@@ -362,24 +362,39 @@ namespace ShaperAddIn
         static readonly (string Name, double Mm)[] ShaftEnds = { ("flush", 0), ("1/8 in", 3.175), ("1/4 in", 6.35), ("1/2 in", 12.7), ("1 in", 25.4) };
 
         // A generated hex shaft: the span plus the same overhang past each outer face.
-        CardLine CutShaftLine(double[] c1, double[] c2, double[] dir, double spanMm, Edge bore, Bore hex)
+        CardLine CutShaftLine(double[] c1, double[] c2, double[] dir, double spanMm, Edge bore, Bore hex, double flangeMm = 0)
         {
-            var pEnds = new Pill { Label = "Past each side", Options = ShaftEnds.Select(e => e.Name).ToList(), Index = 2 };
+            // default: out to the bearings' flanges, where the end washers clamp them (else 1/4 in)
+            var ends = (flangeMm > 0 ? new[] { ("to bearings", Math.Round(flangeMm, 2)) } : Array.Empty<(string, double)>()).Concat(ShaftEnds).ToArray();
+            var pEnds = new Pill { Label = "Past each side", Options = ends.Select(e => e.Item1).ToList(), Index = flangeMm > 0 ? 0 : 2 };   // else 1/4 in
             var pStock = new Pill { Label = "Stock", Options = { "ThunderHex", "Sharp hex" } };
-            var line = new CardLine { Kind = "shaft", Pills = { pEnds, pStock } };
+            var pRetain = new Pill { Label = "Shaft ends", Options = { "Screw + washer", "None" } };
+            var line = new CardLine { Kind = "shaft", Pills = { pEnds, pStock, pRetain } };
+            bool Retain() => pRetain.Index == 0;
             bool Rounded() => pStock.Index == 0;
             string tap = hex.Name.StartsWith("1/2") ? "1/4-20" : "#10-32";
             var mid = Core.Mul(Core.Add(c1, c2), 0.5);
-            double Len() => Math.Round(spanMm + 2 * ShaftEnds[pEnds.Index].Mm, 1);
+            double Len() => Math.Round(spanMm + 2 * ends[pEnds.Index].Item2, 1);
             void Update()
             {
                 line.Title = $"Shaft, {hex.Name} {(Rounded() ? "ThunderHex" : "hex")} x {Len():0.#} mm (generated)";
-                line.Note = $"span {spanMm:0.#} mm + {ShaftEnds[pEnds.Index].Name} past each side · ends tapped {tap}";
+                line.Note = $"span {spanMm:0.#} mm + {ends[pEnds.Index].Item1} ({ends[pEnds.Index].Item2:0.##} mm) each side · ends tapped {tap}"
+                            + (Retain() ? $", a {tap} button head and washer on each" : "");
             }
             Update();
             line.Changed = _ => Update();
-            line.Preview = () => _core.PreviewShaft(_core.ShaftFile(hex, Len(), Rounded()), mid, dir);
-            line.Commit = () => { _core.CommitShaft(_core.ShaftFile(hex, Len(), Rounded()), mid, dir, bore); return line.Title; };
+            line.Preview = () =>
+            {
+                var items = _core.PreviewShaft(_core.ShaftFile(hex, Len(), Rounded()), mid, dir);
+                if (Retain()) items.AddRange(_core.PreviewShaftEnds(mid, dir, Len(), hex));
+                return items;
+            };
+            line.Commit = () =>
+            {
+                _core.CommitShaft(_core.ShaftFile(hex, Len(), Rounded()), mid, dir, bore, out var shaft);
+                if (Retain() && shaft != null) _core.CommitShaftEnds(shaft, mid, dir, Len(), hex);
+                return line.Title;
+            };
             return line;
         }
 
@@ -797,7 +812,10 @@ namespace ShaperAddIn
                 var bh = bearingHoles[0].Hole;
                 double[] c1 = Center(first.Last().Low), c2 = Center(last.Last().High);
                 double span = Core.Len(Core.Sub(c2, c1)) * 10;
-                if (Safe(() => ShaftLine(c1, c2, s.N, span, bh.Low, BoreProfile(bore))) is CardLine sh) lines.Add(sh);
+                // how far a bearing's flange stands off the plate: shaft ends there, so its end washers hold
+                double plateT = (first.Last().THigh - first.Last().TLow) * 10;
+                double flange = _core.BearingsForHole(bh.R * 20).OrderBy(BoreRank).FirstOrDefault()?.dims?.box is { Count: 3 } bx ? Math.Max(0, bx[0] - plateT) : 0;
+                if (Safe(() => ShaftLine(c1, c2, s.N, span, bh.Low, BoreProfile(bore), flange)) is CardLine sh) lines.Add(sh);
                 return lines;
             }
             var a = first[0];
@@ -968,7 +986,10 @@ namespace ShaperAddIn
         static Edge CounterboreOr(StackHole h, Edge rim) => Core.CounterboreRimOf(h.Face) ?? rim;
 
         // Auto-assembly's bearing pick: the common drive shafts (1/2" hex, 8 mm REX), then 3/8" hex, then round.
-        static int BoreRank(Part p) => BoreProfile(p.Title) switch { "1/2\" hex" or "8 mm REX" => 0, "3/8\" hex" => 1, _ => 2 };
+        // ThunderHex bearings first: the generated FRC shafts are rounded (ThunderHex) hex by default
+        static int BoreRank(Part p) =>
+            (BoreProfile(p.Title) switch { "1/2\" hex" or "8 mm REX" => 1, "3/8\" hex" => 3, _ => 5 })
+            - ((p.Title + " " + System.IO.Path.GetFileName(p.path ?? "")).Contains("thunderhex", StringComparison.OrdinalIgnoreCase) ? 1 : 0);
 
         // The shaft profile a bearing's bore takes, from its name.
         internal static string BoreProfile(string bearing)

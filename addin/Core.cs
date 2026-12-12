@@ -911,15 +911,18 @@ namespace ShaperAddIn
 
         // Placed centered between the bores; if the shaft's axis is one of its origin axes it is
         // also mated coaxial with the first bore (it can still be dragged along it).
-        public bool CommitShaft(string path, double[] mid, double[] dir, Edge bore)
+        public bool CommitShaft(string path, double[] mid, double[] dir, Edge bore) => CommitShaft(path, mid, dir, bore, out _);
+
+        public bool CommitShaft(string path, double[] mid, double[] dir, Edge bore, out ComponentOccurrence placed)
         {
             var (doc, asm) = ActiveAssembly();
             var (c, axis, i) = ShaftAxis(path);
             bool mated = false;
+            ComponentOccurrence occ = null;
             Tx(doc, "Shaper: shaft", () =>
             {
                 var m = Align(c, axis, mid, dir);
-                var occ = asm.Occurrences.Add(path, m);
+                occ = asm.Occurrences.Add(path, m);
                 int j = (i + 1) % 3, k = (i + 2) % 3;
                 TryCircle(bore, out _, out _, out var r);
                 var face = CylinderFace(bore, r);
@@ -934,6 +937,7 @@ namespace ShaperAddIn
                 }
             });
             AddRecent(path);
+            placed = occ;
             return mated;
         }
 

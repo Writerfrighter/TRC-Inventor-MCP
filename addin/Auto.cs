@@ -172,10 +172,10 @@ namespace ShaperAddIn
         public static double SpacerOd(double holeMm, string sys) =>
             sys == "inch" ? (holeMm < 6.5 ? 9.525 : 12.7) : Math.Round(holeMm * 4) / 2;
 
-        // A round aluminium spacer along +Z from the origin.
-        public string SpacerFile(double idMm, double odMm, double lenMm)
+        // A round spacer (or washer) along +Z from the origin.
+        public string SpacerFile(double idMm, double odMm, double lenMm, string kind = "Spacer", string material = "Aluminum 6061")
         {
-            string path = IOPath.Combine(GeneratedDir, Safe($"Spacer {idMm:0.##} x {odMm:0.##} x {lenMm:0.##}mm") + ".ipt");
+            string path = IOPath.Combine(GeneratedDir, Safe($"{kind} {idMm:0.##} x {odMm:0.##} x {lenMm:0.##}mm") + ".ipt");
             if (IOFile.Exists(path)) return path;
             var doc = NewPart();
             try
@@ -186,11 +186,81 @@ namespace ShaperAddIn
                 sk.SketchCircles.AddByCenterRadius(o, odMm / 20);
                 sk.SketchCircles.AddByCenterRadius(o, idMm / 20);
                 Extrude(cd, sk, lenMm / 10, PartFeatureOperationEnum.kNewBodyOperation);
-                SetLook(doc, "Aluminum 6061", null);
+                SetLook(doc, material, null);
             }
             catch { doc.Close(true); throw; }
-            SaveNew(doc, path, $"Spacer, {idMm:0.##} mm ID x {odMm:0.##} mm OD x {lenMm:0.##} mm (Shaper)");
+            SaveNew(doc, path, $"{kind}, {idMm:0.##} mm ID x {odMm:0.##} mm OD x {lenMm:0.##} mm (Shaper)");
             return path;
+        }
+
+        // --- shaft ends: a washer on each end face and a button head screw into the tapped hole -----
+        // (1/2" hex: 1/4-20 x 1/2" and a 3/4" washer; 3/8" hex: #10-32 x 3/8" and a 5/8" washer),
+        // so what's on the shaft can't slide off.
+        const double WasherT = 1.6;   // mm
+
+        (ThreadSpec Thread, double WasherId, double WasherOd, string Screw, Seat Seat) EndParts(Bore hex)
+        {
+            bool half = hex.Name.StartsWith("1/2");
+            var t = Fasteners.Inch.First(x => x.Name == (half ? "1/4-20 UNC" : "#10-32 UNF"));
+            double want = half ? 12.7 : 9.525;
+            string head = "button";
+            var rows = Rows(head, t).Where(r => r.Len.HasValue).ToList();
+            if (rows.Count == 0) { head = "screw"; rows = Rows(head, t).Where(r => r.Len.HasValue).ToList(); }
+            if (rows.Count == 0) throw new ShaperException($"No {t.Name} screws in Content Center.");
+            var row = rows.OrderBy(r => Math.Abs(r.Len.Value - want)).First();
+            string file = MemberFile(head, "inch", row.Row);
+            var seat = GetSeat(file, t.Nominal / 20, true) ?? throw new ShaperException("Couldn't find the screw's head seat.");
+            return (t, t.Nominal + 0.5, half ? 19.05 : 15.875, file, seat);
+        }
+
+        // Each end: its centre and the outward direction (mid +- dir * half the length).
+        static IEnumerable<(double[] End, double[] Out)> Ends(double[] mid, double[] dir, double lenMm)
+        {
+            yield return (Add(mid, Mul(dir, -lenMm / 20)), Mul(dir, -1));
+            yield return (Add(mid, Mul(dir, lenMm / 20)), dir);
+        }
+
+        public List<(string Path, Matrix M)> PreviewShaftEnds(double[] mid, double[] dir, double lenMm, Bore hex)
+        {
+            var e = EndParts(hex);
+            string washer = SpacerFile(e.WasherId, e.WasherOd, WasherT, "Washer", "Steel");
+            var items = new List<(string, Matrix)>();
+            foreach (var (end, o) in Ends(mid, dir, lenMm))
+            {
+                items.Add((washer, Frame(end, Perp(o), o)));
+                items.Add((e.Screw, SeatMatrix(e.Seat, Add(end, Mul(o, WasherT / 10)), Mul(o, -1))));
+            }
+            return items;
+        }
+
+        public void CommitShaftEnds(ComponentOccurrence shaft, double[] mid, double[] dir, double lenMm, Bore hex)
+        {
+            var e = EndParts(hex);
+            string washer = SpacerFile(e.WasherId, e.WasherOd, WasherT, "Washer", "Steel");
+            var wSeat = GetSeat(washer, e.WasherId / 20, false, 0.01) ?? throw new ShaperException("Couldn't find the washer's face.");
+            var (doc, asm) = ActiveAssembly();
+            foreach (var (end, o) in Ends(mid, dir, lenMm))
+            {
+                var hole = CircleAt(shaft, end, 0.4) ?? throw new ShaperException("The shaft's end has no tapped hole.");
+                Tx(doc, "Shaper: shaft end", () => Anchored(doc, new object[] { hole }, () =>
+                {
+                    var w = AddSeated(asm, Keep(doc, washer), wSeat, end, o, hole);
+                    var top = CircleAt(w, Add(end, Mul(o, WasherT / 10)), e.WasherId / 20 + 0.01);
+                    if (top != null) AddSeated(asm, e.Screw, e.Seat, Add(end, Mul(o, WasherT / 10)), Mul(o, -1), top);
+                }));
+            }
+        }
+
+        // The smallest circular edge of an occurrence centred at a point (cm), up to radius rMax.
+        static Edge CircleAt(ComponentOccurrence occ, double[] at, double rMax)
+        {
+            Edge best = null;
+            double bestR = double.MaxValue;
+            foreach (SurfaceBody b in occ.SurfaceBodies)
+                foreach (Edge e in b.Edges)
+                    if (e.GeometryType == CurveTypeEnum.kCircleCurve && TryCircle(e, out var c, out _, out var r)
+                        && Len(Sub(c, at)) < 0.005 && r <= rMax && r < bestR) (best, bestR) = (e, r);
+            return best;
         }
 
         // A hex shaft along +Z from the origin, as FRC cuts it from stock: rounded (ThunderHex)
