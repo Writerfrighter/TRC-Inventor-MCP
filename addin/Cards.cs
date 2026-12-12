@@ -402,8 +402,9 @@ namespace ShaperAddIn
         // from the library when one matches or generated, plus the belt; chains are size info only.
         // boreA / boreB: a pulley's own bore when it isn't the Bore pill's (one on a motor shaft)
         CardLine BeltLine(Edge e1, Edge e2, double centerMm, double rA, double rB, string type = null, string bore = null,
-                          double midA = double.NaN, double midB = double.NaN, string boreA = null, string boreB = null)
+                          double midA = double.NaN, double midB = double.NaN, string boreA = null, string boreB = null, bool fixedTeeth = false)
         {
+            // fixedTeeth: auto mode, where the layout sketch's pitch circles set the tooth counts
             var allTypes = Core.BeltProfiles.Select(b => b.Name).Concat(Calc.Chains.Keys).ToList();
             var pType = new Pill { Label = "Type", Options = allTypes, Index = Math.Max(0, allTypes.IndexOf(type ?? _core.Setting("belt", "GT2 3mm"))) };
             var allTeeth = Enumerable.Range(8, 113).Select(t => $"{t}T").ToList();  // 8..120
@@ -453,7 +454,7 @@ namespace ShaperAddIn
                 lastType = name;
                 bool chain = prof == null;
                 var cotsTeeth = cots && !chain ? _core.LibraryTeeth(prof).Select(z => $"{z}T").ToList() : allTeeth;
-                foreach (var p in new[] { pA, pB }) { Reoptions(p, cotsTeeth.Count > 0 ? cotsTeeth : allTeeth); p.Typed = !cots; }
+                foreach (var p in new[] { pA, pB }) { Reoptions(p, cotsTeeth.Count > 0 && !fixedTeeth ? cotsTeeth : allTeeth); p.Typed = !cots || fixedTeeth; }
                 int za = Teeth(pA), zb = Teeth(pB);
                 var opts = Calc.SizeLoop(centerMm, za, zb, Pitch(), chain);
                 line.Pills = new List<Pill> { pType, pA, pB };
@@ -478,10 +479,12 @@ namespace ShaperAddIn
                 Src(pSrcB, libB);
                 if (GeneratedA() || GeneratedB()) { line.Pills.Add(pBore); line.Pills.Add(pSpacer); }   // only matter for generated pulleys
                 line.Title = $"{best.Count}T {name} belt, {za}T + {zb}T pulleys · C {centerMm:0.00} mm";
+                if (cots && (libA.Count == 0 || libB.Count == 0))   // COTS only, but nothing in the library fits: generated, said so
+                    line.Note = $"no COTS {string.Join(" or ", new[] { (libA, za, boreA), (libB, zb, boreB) }.Where(x => x.Item1.Count == 0).Select(x => $"{x.Item2}T{(x.Item3 != null ? " " + x.Item3 : "")}"))} pulley: generated · " + line.Note;
             }
 
-            bool GeneratedA() => pCots.Index == 0 && (libA.Count == 0 || pSrcA.Index == 0);
-            bool GeneratedB() => pCots.Index == 0 && (libB.Count == 0 || pSrcB.Index == 0);
+            bool GeneratedA() => libA.Count == 0 || (pCots.Index == 0 && pSrcA.Index == 0);   // no COTS one fits: generated even in COTS only
+            bool GeneratedB() => libB.Count == 0 || (pCots.Index == 0 && pSrcB.Index == 0);
             string LibPath(List<Part> lib, Pill pill, bool generated) => generated ? null : _core.Lib.AbsPath(lib[pCots.Index == 1 ? pill.Index : pill.Index - 1]);
 
             BeltPlan Plan() => new BeltPlan
@@ -886,7 +889,7 @@ namespace ShaperAddIn
             if (d.Kind == "belt")
             {
                 var l = BeltLine(eA, eB, d.CenterMm, d.A.R * 10, d.B.R * 10, d.Type, StackBore(d.A.S.ShaftBore != null ? d.B.S : d.A.S),
-                                 _core.MidAt(d.A, eA), _core.MidAt(d.B, eB), d.A.S.ShaftBore, d.B.S.ShaftBore);
+                                 _core.MidAt(d.A, eA), _core.MidAt(d.B, eB), d.A.S.ShaftBore, d.B.S.ShaftBore, fixedTeeth: d.Type != null);
                 if (d.A.S.ShaftBore != null || d.B.S.ShaftBore != null) l.Note = "motor pulley " + (d.A.S.ShaftBore ?? d.B.S.ShaftBore) + " bore · " + l.Note;
                 if (d.Type == null) l.Note = "no belt type gives whole teeth for these pitch circles · " + l.Note;
                 return l;
