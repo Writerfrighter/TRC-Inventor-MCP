@@ -364,11 +364,11 @@ namespace ShaperAddIn
         // A generated hex shaft: the span plus the same overhang past each outer face.
         CardLine CutShaftLine(double[] c1, double[] c2, double[] dir, double spanMm, Edge bore, Bore hex, double flangeMm = 0)
         {
-            // default: out to the bearings' flanges, where the end washers clamp them (else 1/4 in)
+            // default: out to the bearings' flanges, where the end screws' flanges clamp them (else 1/4 in)
             var ends = (flangeMm > 0 ? new[] { ("to bearings", Math.Round(flangeMm, 2)) } : Array.Empty<(string, double)>()).Concat(ShaftEnds).ToArray();
             var pEnds = new Pill { Label = "Past each side", Options = ends.Select(e => e.Item1).ToList(), Index = flangeMm > 0 ? 0 : 2 };   // else 1/4 in
             var pStock = new Pill { Label = "Stock", Options = { "ThunderHex", "Sharp hex" } };
-            var pRetain = new Pill { Label = "Shaft ends", Options = { "Screw + washer", "None" } };
+            var pRetain = new Pill { Label = "Shaft ends", Options = { "Flanged screw", "None" } };
             var line = new CardLine { Kind = "shaft", Pills = { pEnds, pStock, pRetain } };
             bool Retain() => pRetain.Index == 0;
             bool Rounded() => pStock.Index == 0;
@@ -379,7 +379,7 @@ namespace ShaperAddIn
             {
                 line.Title = $"Shaft, {hex.Name} {(Rounded() ? "ThunderHex" : "hex")} x {Len():0.#} mm (generated)";
                 line.Note = $"span {spanMm:0.#} mm + {ends[pEnds.Index].Item1} ({ends[pEnds.Index].Item2:0.##} mm) each side · ends tapped {tap}"
-                            + (Retain() ? $", a {tap} button head and washer on each" : "");
+                            + (Retain() ? $", a {tap} flanged button head in each" : "");
             }
             Update();
             line.Changed = _ => Update();
@@ -557,25 +557,44 @@ namespace ShaperAddIn
             // the active line; in auto mode every line that will be inserted
             var lines = (_auto ? _autoAll.Where(Used) : new[] { ActiveLine }).Where(l => l?.Preview != null && l.Error == null).ToList();
             if (_ie == null) { ClearPreview(); return; }
-            // no preview graphics (interaction ending): that's not the lines' fault, so don't mark them
-            ClientGraphics graphics = null;
-            try { graphics = _ie.InteractionGraphics?.PreviewClientGraphics; } catch (Exception) { }
-            if (graphics == null) return;
             var sw = Stopwatch.StartNew();
             foreach (var gone in _lineNodes.Keys.Except(lines).ToList()) Forget(gone);
-            var brep = _core.App.TransientBRep;
             bool changed = false;
+            void Failed(CardLine line, Exception e)
+            {
+                line.Error = e is ShaperException ? e.Message : "Preview failed: " + e.Message;
+                Log.Write($"preview {line.Title}: " + e);
+                changed = true;
+            }
+            // Plan every line and open its parts first: opening or making a part document mid-draw left the
+            // preview graphics unusable (AddNode E_FAIL), so the first preview after a restart drew 2 lines of 40.
+            foreach (var line in lines.Where(l => !_lineNodes.ContainsKey(l) && !_previewItems.ContainsKey(l)).ToList())
+                try
+                {
+                    var items = _previewItems[line] = line.Preview();
+                    foreach (var (path, _) in items ?? new()) _core.BodiesOf(path);
+                }
+                catch (Exception e) { Failed(line, e); }
+            // no preview graphics (interaction ending): that's not the lines' fault, so don't mark them
+            ClientGraphics Graphics() { try { return _ie.InteractionGraphics?.PreviewClientGraphics; } catch (Exception) { return null; } }
+            var graphics = Graphics();
+            if (graphics == null) return;
+            var brep = _core.App.TransientBRep;
             int drawn = 0;
             foreach (var line in lines)
             {
-                if (_lineNodes.ContainsKey(line)) continue;   // unchanged: its graphics are still up
+                if (_lineNodes.ContainsKey(line) || line.Error != null) continue;   // unchanged: its graphics are still up
                 GraphicsNode node = null;
                 try
                 {
-                    if (!_previewItems.TryGetValue(line, out var items)) _previewItems[line] = items = line.Preview();
-                    if (items == null) continue;
+                    if (!_previewItems.TryGetValue(line, out var items) || items == null) continue;
                     try { node = graphics.AddNode(++_nodeId); }   // a fresh id each time: an old one may linger
-                    catch (Exception e) { Log.Write("preview node: " + e.Message); break; }   // graphics, not the lines' fault
+                    catch (Exception e)   // graphics, not the lines' fault: get them again, once
+                    {
+                        Log.Write("preview node: " + e.Message);
+                        try { graphics = Graphics(); node = graphics?.AddNode(++_nodeId); } catch (Exception) { }
+                        if (node == null) break;
+                    }
                     foreach (var (path, m) in items)
                         foreach (SurfaceBody b in _core.BodiesOf(path))
                         {
@@ -591,9 +610,7 @@ namespace ShaperAddIn
                 catch (Exception e)
                 {
                     try { node?.Delete(); } catch (Exception) { }
-                    line.Error = e is ShaperException ? e.Message : "Preview failed: " + e.Message;
-                    Log.Write($"preview {line.Title}: " + e);
-                    changed = true;
+                    Failed(line, e);
                 }
             }
             if (changed) _card.Relayout();
@@ -723,7 +740,9 @@ namespace ShaperAddIn
             var stacks = _core.FindStacks(); Lap("stacks");
             var allMounts = _core.FindMotorMounts(stacks, withTaken: true); Lap("mounts");
             var shafts = allMounts.Select(m => { try { return _core.MotorShaft(m); } catch (Exception) { return null; } }).Where(x => x != null);
-            var drives = _core.FindDrives(stacks.Concat(shafts).ToList()); Lap("drives");   // pulleys and pinions on motor shafts too
+            var drives = _core.FindDrives(stacks.Concat(shafts).ToList()); Lap("drives");
+            foreach (var g in drives.SelectMany(d => d.Circles ?? new List<PitchCircle> { d.A, d.B }).GroupBy(c => c.S))
+                foreach (var c in g) c.Shared = g.Count() > 1;   // two parts on one shaft: no spacer across the gap from either   // pulleys and pinions on motor shafts too
             var mounts = allMounts.Where(m => !m.Taken).ToList();
             stacks = stacks.Where(s => !s.Filled).ToList();
             var lines = new List<CardLine>();
@@ -821,7 +840,7 @@ namespace ShaperAddIn
                 var bh = bearingHoles[0].Hole;
                 double[] c1 = Center(first.Last().Low), c2 = Center(last.Last().High);
                 double span = Core.Len(Core.Sub(c2, c1)) * 10;
-                // how far a bearing's flange stands off the plate: shaft ends there, so its end washers hold
+                // how far a bearing's flange stands off the plate: shaft ends there, so its end screws hold
                 double plateT = (first.Last().THigh - first.Last().TLow) * 10;
                 double flange = _core.BearingsForHole(bh.R * 20).OrderBy(BoreRank).FirstOrDefault()?.dims?.box is { Count: 3 } bx ? Math.Max(0, bx[0] - plateT) : 0;
                 if (Safe(() => ShaftLine(c1, c2, s.N, span, bh.Low, BoreProfile(bore), flange)) is CardLine sh) lines.Add(sh);

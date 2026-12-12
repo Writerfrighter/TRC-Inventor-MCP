@@ -19,6 +19,7 @@ namespace ShaperAddIn
         public double R;          // cm
         public int Plate;         // the plate whose sketch has it; 0 = an assembly sketch
         public double[] Q;        // its centre on the sketch plane (assembly space): how far out the part goes
+        public bool Shared;       // another pitch circle on its stack: no spacer from it across the gap
     }
 
     public class Drive
@@ -294,13 +295,23 @@ namespace ShaperAddIn
             CommitDisc(rim, PlaceGear(libPath, module, teeth, bore, widthMm, Hole(rim), midAt), libPath);
 
         // How far out from the rim's plate face a pitch circle's sketch is (cm), NaN when on the face or behind it.
+        // Also notes the gap from the rim's face to the next plate on the stack, for the spacer that
+        // fills it in front of the part (Lifted); none on a one-plate stack or a shaft shared by two drives.
         public double MidAt(PitchCircle c, Edge rim)
         {
-            if (c?.Q == null) return double.NaN;
+            if (c == null) return double.NaN;
             var h = Hole(rim);
-            double d = Dot(Sub(c.Q, h.Center), Mul(h.Dir, -1));
+            var outward = Mul(h.Dir, -1);
+            double t0 = c.S.T(h.Center), sign = Math.Sign(Dot(outward, c.S.N));
+            var ahead = c.S.Holes.SelectMany(x => new[] { x.TLow, x.THigh }).Select(t => (t - t0) * sign).Where(g => g > 0.05).ToList();
+            _farAt[PointKey(h.Center)] = !c.Shared && ahead.Count > 0 ? ahead.Min() : double.NaN;
+            if (c.Q == null) return double.NaN;
+            double d = Dot(Sub(c.Q, h.Center), outward);
             return d > 0.05 ? d : double.NaN;
         }
+
+        readonly Dictionary<string, double> _farAt = new();
+        static string PointKey(double[] p) => string.Join(",", p.Select(v => v.ToString("F4", System.Globalization.CultureInfo.InvariantCulture)));
 
         // A single pulley (for belts around three or more): library part, or generated.
         Placed PlaceOnePulley(Edge rim, BeltProfile b, int teeth, Bore bore, double widthMm, string libPath, double midAt = double.NaN)
@@ -380,7 +391,7 @@ namespace ShaperAddIn
                 });
             });
             if (libPath != null) AddRecent(libPath);
-            if (g.Lift > 0) CommitSpacer(rim, Mul(h.Dir, -1), g.SpacerId, g.SpacerOd, Math.Round(g.Lift * 10, 2));   // from the plate out to it
+            CommitSpacers(rim, h, g);
         }
     }
 }

@@ -80,6 +80,8 @@ namespace ShaperAddIn
         public static double OuterDiameter(BeltProfile b, int teeth) => teeth * b.Pitch / Math.PI - 2 * b.Plo;
 
         static string GeneratedDir => IOPath.Combine(Store.Dir, "generated");
+        // Catalog parts Shaper models itself (WCP spacers, flanged screws) live in the team library, made on first use.
+        string LibraryDir(string sub) => Lib != null ? IOPath.Combine(Lib.Root, sub) : GeneratedDir;
 
         static string Safe(string s) => Regex.Replace(s.Replace("\"", "in").Replace("/", "-"), @"[^\w .-]", "");
 
@@ -120,7 +122,7 @@ namespace ShaperAddIn
         {
             yield return (g.Path, g.M);
             if (g.Twin != null) yield return (g.Path, g.Twin);
-            if (g.Spacer != null) yield return (g.Spacer, g.SpacerM);
+            foreach (var s in g.Spacers) yield return (s.Path, s.M);
         }
 
         // ------------------------------------------------------------------ generated parts
@@ -331,10 +333,67 @@ namespace ShaperAddIn
             public double MidCm;           // pulley middle, along its axis from the plate face
             public int AxisIndex = 2;      // the part's own axis (work axis index - 1); -1 = not through its origin
             public Matrix Twin;            // a second, flipped copy (a pulley made of two ends), or null
-            public double Lift;            // cm off the plate face (out to its layout sketch), a spacer filling it
-            public string Spacer;
-            public Matrix SpacerM;
-            public double SpacerId, SpacerOd;
+            public double Lift;            // cm off the plate face (out to its layout sketch)
+            public List<(string Path, double AtCm, Matrix M)> Spacers = new();   // behind it (lifted) and in front to the far plate
+        }
+
+        // Its spacers: from the plate out to it (at its sketch), and from its front to the far plate.
+        void CommitSpacers(Edge rim, HoleInfo h, Placed g)
+        {
+            foreach (var s in g.Spacers) CommitSpacer(rim, Mul(h.Dir, -1), s.Path, s.AtCm);
+        }
+
+        // WCP acetal spacers (wcproducts.com/products/plastic-washers), thickest first:
+        // thickness (in), its label, and the SKU for 1/2" hex x 3/4" OD and 3/8" hex x 5/8" OD.
+        static readonly (double In, string Label, string Half, string ThreeEighths)[] WcpSpacers =
+        {
+            (2, "2\"", "WCP-0792", "WCP-0961"), (1, "1\"", "WCP-0791", "WCP-0960"), (0.5, "1/2\"", "WCP-0790", "WCP-0959"),
+            (0.25, "1/4\"", "WCP-0789", "WCP-0958"), (0.125, "1/8\"", "WCP-0788", "WCP-0957"),
+            (1 / 16.0, "1/16\"", "WCP-0787", "WCP-0956"), (1 / 32.0, "1/32\"", "WCP-0786", "WCP-0955"),
+        };
+
+        // Spacers filling lenCm from atCm out from the plate face. 1/2" and 3/8" hex: a stack of WCP spacers,
+        // thickest first, what's left under 1/32" as play. Other bores: one spacer cut to length.
+        void AddSpacers(Placed g, HoleInfo h, Bore bore, double atCm, double lenCm)
+        {
+            var outward = Mul(h.Dir, -1);
+            void One(string path, double len)
+            {
+                g.Spacers.Add((path, atCm, Frame(Add(h.Center, Mul(outward, atCm)), Perp(outward), outward)));
+                atCm += len;
+            }
+            bool half = bore?.Name == "1/2\" hex";
+            if (!half && bore?.Name != "3/8\" hex")
+            {
+                var (id, od) = ShaftSpacer(bore);
+                One(SpacerFile(id, od, Math.Round(lenCm * 10, 2)), lenCm);
+                return;
+            }
+            foreach (var w in WcpSpacers)
+                for (double t = w.In * 2.54; lenCm >= t - 1e-4; lenCm -= t) One(WcpSpacerFile(w, half), t);
+        }
+
+        string WcpSpacerFile((double In, string Label, string Half, string ThreeEighths) w, bool half)
+        {
+            string sku = half ? w.Half : w.ThreeEighths;
+            string path = IOPath.Combine(LibraryDir(@"WCP\Plastic Spacers"), sku + " Plastic Spacer.ipt");
+            if (IOFile.Exists(path)) return path;
+            double ro = half ? 0.9525 : 0.79375, af = half ? 1.283 : 0.965;   // cm: OD radius; hex bore a hair over the shaft
+            var doc = NewPart();
+            try
+            {
+                var cd = doc.ComponentDefinition;
+                var sk = SketchOn(cd, cd.WorkPlanes[3]);
+                var o = _tg.CreatePoint2d(0, 0);
+                sk.SketchCircles.AddByCenterRadius(o, ro);
+                sk.SketchLines.AddAsPolygon(6, o, _tg.CreatePoint2d(af / 2, 0), false);
+                Extrude(cd, sk, w.In * 2.54, PartFeatureOperationEnum.kNewBodyOperation);
+                SetLook(doc, "Acetal Resin, Black", null);
+                doc.PropertySets["Design Tracking Properties"]["Part Number"].Value = sku;
+            }
+            catch { doc.Close(true); throw; }
+            SaveNew(doc, path, $"{w.Label} WD x {(half ? "1/2\" Hex ID x 3/4\"" : "3/8\" Hex ID x 5/8\"")} OD Plastic Spacer ({sku})");
+            return path;
         }
 
         // Spacer on a shaft between a plate and a pulley or gear: clears the shaft (ID), mm.
@@ -348,20 +407,21 @@ namespace ShaperAddIn
         // (midAt cm out from the plate face) and a spacer from the face to its back.
         Placed Lifted(Placed g, HoleInfo h, Bore bore, double midAt)
         {
-            if (double.IsNaN(midAt)) return g;
-            double lift = midAt - g.MidCm;
-            if (lift < 0.03) return g;   // the sketch is within the part: back on the face, as without one
             var outward = Mul(h.Dir, -1);
-            var t = _tg.CreateMatrix();
-            t.SetTranslation(Vec(Mul(outward, lift)));
-            g.M.TransformBy(t);
-            g.Twin?.TransformBy(t);
-            var (id, od) = ShaftSpacer(bore);
-            g.Lift = lift;
-            g.SpacerId = id;
-            g.SpacerOd = od;
-            g.Spacer = SpacerFile(id, od, Math.Round(lift * 10, 2));
-            g.SpacerM = Frame(h.Center, Perp(outward), outward);
+            double lift = double.IsNaN(midAt) ? 0 : midAt - g.MidCm;
+            if (lift >= 0.03)   // else the sketch is within the part: back on the face, as without one
+            {
+                var t = _tg.CreateMatrix();
+                t.SetTranslation(Vec(Mul(outward, lift)));
+                g.M.TransformBy(t);
+                g.Twin?.TransformBy(t);
+                g.Lift = lift;
+                AddSpacers(g, h, bore, 0, lift);
+            }
+            // the other side: a spacer from its front to the far plate (MidAt measured the gap), so it can't slide
+            double front = g.Lift + (g.Twin != null ? 4 : 2) * g.MidCm;
+            if (_farAt.TryGetValue(PointKey(h.Center), out var far) && far - front >= 0.03)
+                AddSpacers(g, h, bore, front, far - front);
             return g;
         }
 
@@ -516,8 +576,7 @@ namespace ShaperAddIn
             });
             if (p.LibA != null) AddRecent(p.LibA);
             if (p.LibB != null) AddRecent(p.LibB);
-            foreach (var (pl, rim, h) in new[] { (a, p.EA, ha), (b, p.EB, hb) })   // spacers out to pulleys at their sketch
-                if (pl.Lift > 0) CommitSpacer(rim, Mul(h.Dir, -1), pl.SpacerId, pl.SpacerOd, Math.Round(pl.Lift * 10, 2));
+            foreach (var (pl, rim, h) in new[] { (a, p.EA, ha), (b, p.EB, hb) }) CommitSpacers(rim, h, pl);
             return warn;
         }
     }

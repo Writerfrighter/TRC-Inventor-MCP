@@ -194,24 +194,55 @@ namespace ShaperAddIn
             return path;
         }
 
-        // --- shaft ends: a washer on each end face and a button head screw into the tapped hole -----
-        // (1/2" hex: 1/4-20 x 1/2" and a 3/4" washer; 3/8" hex: #10-32 x 3/8" and a 5/8" washer),
-        // so what's on the shaft can't slide off.
-        const double WasherT = 1.6;   // mm
-
-        (ThreadSpec Thread, double WasherId, double WasherOd, string Screw, Seat Seat) EndParts(Bore hex)
+        // --- shaft ends: a flanged button head into each tapped end, its flange on the bearing's
+        // inner race, so the shaft and what's on it can't slide out (1/2" hex: 1/4-20, 3/8" hex: #10-32).
+        (ThreadSpec Thread, string Screw, Seat Seat) EndParts(Bore hex)
         {
             bool half = hex.Name.StartsWith("1/2");
             var t = Fasteners.Inch.First(x => x.Name == (half ? "1/4-20 UNC" : "#10-32 UNF"));
-            double want = half ? 12.7 : 9.525;
-            string head = "button";
-            var rows = Rows(head, t).Where(r => r.Len.HasValue).ToList();
-            if (rows.Count == 0) { head = "screw"; rows = Rows(head, t).Where(r => r.Len.HasValue).ToList(); }
-            if (rows.Count == 0) throw new ShaperException($"No {t.Name} screws in Content Center.");
-            var row = rows.OrderBy(r => Math.Abs(r.Len.Value - want)).First();
-            string file = MemberFile(head, "inch", row.Row);
+            string file = FlangedButtonFile(t, half);
             var seat = GetSeat(file, t.Nominal / 20, true) ?? throw new ShaperException("Couldn't find the screw's head seat.");
-            return (t, t.Nominal + 0.5, half ? 19.05 : 15.875, file, seat);
+            return (t, file, seat);
+        }
+
+        // A flanged button head hex drive screw, 3/8" long (the tap is 1/2" deep), shank along +Z from the
+        // origin, head above. Content Center has no inch flanged button head; sizes are close to McMaster's.
+        string FlangedButtonFile(ThreadSpec t, bool quarter)
+        {
+            string path = IOPath.Combine(LibraryDir(@"Fasteners\Flanged Button Head"), Safe($"Flanged button head {t.Name} x 0.375in") + ".ipt");
+            if (IOFile.Exists(path)) return path;
+            double L = 0.9525, ft = 0.1, h = quarter ? 0.4 : 0.32;                     // cm: shank, flange, whole head
+            double rf = quarter ? 0.875 : 0.65, rb = quarter ? 0.555 : 0.475;          // flange and button radii
+            double hexAf = quarter ? 0.397 : 0.3175, depth = quarter ? 0.22 : 0.18;    // socket: 5/32" or 1/8" key
+            var doc = NewPart();
+            try
+            {
+                var cd = doc.ComponentDefinition;
+                var xy = cd.WorkPlanes[3];
+                PlanarSketch At(double z, double r)
+                {
+                    object plane = xy;
+                    if (z > 0) { var wp = cd.WorkPlanes.AddByPlaneAndOffset(xy, z); wp.Visible = false; plane = wp; }
+                    var k = SketchOn(cd, plane);
+                    if (r > 0) k.SketchCircles.AddByCenterRadius(k.ModelToSketchSpace(_tg.CreatePoint(0, 0, z)), r);
+                    return k;
+                }
+                Extrude(cd, At(0, t.Nominal / 20), L, PartFeatureOperationEnum.kNewBodyOperation);
+                Extrude(cd, At(L, rf), ft, PartFeatureOperationEnum.kJoinOperation);
+                Extrude(cd, At(L + ft, rb), h - ft, PartFeatureOperationEnum.kJoinOperation);
+                var top = App.TransientObjects.CreateEdgeCollection();   // dome: round the button's top edge
+                foreach (Edge e in cd.SurfaceBodies[1].Edges)
+                    if (e.Geometry is Circle c && Math.Abs(c.Radius - rb) < 1e-4 && Math.Abs(c.Center.Z - (L + h)) < 1e-4) top.Add(e);
+                if (top.Count > 0) cd.Features.FilletFeatures.AddSimple(top, (h - ft) * 0.7);
+                var sk = At(L + h - depth, 0);
+                var o = sk.ModelToSketchSpace(_tg.CreatePoint(0, 0, L + h - depth));
+                sk.SketchLines.AddAsPolygon(6, o, _tg.CreatePoint2d(o.X + hexAf / 2, o.Y), false);
+                Extrude(cd, sk, depth, PartFeatureOperationEnum.kCutOperation);
+                SetLook(doc, "Steel", null);
+            }
+            catch { doc.Close(true); throw; }
+            SaveNew(doc, path, $"Flanged button head screw, {t.Name} x 3/8 in (Shaper)");
+            return path;
         }
 
         // Each end: its centre and the outward direction (mid +- dir * half the length).
@@ -224,31 +255,18 @@ namespace ShaperAddIn
         public List<(string Path, Matrix M)> PreviewShaftEnds(double[] mid, double[] dir, double lenMm, Bore hex)
         {
             var e = EndParts(hex);
-            string washer = SpacerFile(e.WasherId, e.WasherOd, WasherT, "Washer", "Steel");
-            var items = new List<(string, Matrix)>();
-            foreach (var (end, o) in Ends(mid, dir, lenMm))
-            {
-                items.Add((washer, Frame(end, Perp(o), o)));
-                items.Add((e.Screw, SeatMatrix(e.Seat, Add(end, Mul(o, WasherT / 10)), Mul(o, -1))));
-            }
-            return items;
+            return Ends(mid, dir, lenMm).Select(x => (e.Screw, SeatMatrix(e.Seat, x.End, Mul(x.Out, -1)))).ToList();
         }
 
         public void CommitShaftEnds(ComponentOccurrence shaft, double[] mid, double[] dir, double lenMm, Bore hex)
         {
             var e = EndParts(hex);
-            string washer = SpacerFile(e.WasherId, e.WasherOd, WasherT, "Washer", "Steel");
-            var wSeat = GetSeat(washer, e.WasherId / 20, false, 0.01) ?? throw new ShaperException("Couldn't find the washer's face.");
             var (doc, asm) = ActiveAssembly();
             foreach (var (end, o) in Ends(mid, dir, lenMm))
             {
                 var hole = CircleAt(shaft, end, 0.4) ?? throw new ShaperException("The shaft's end has no tapped hole.");
                 Tx(doc, "Shaper: shaft end", () => Anchored(doc, new object[] { hole }, () =>
-                {
-                    var w = AddSeated(asm, Keep(doc, washer), wSeat, end, o, hole);
-                    var top = CircleAt(w, Add(end, Mul(o, WasherT / 10)), e.WasherId / 20 + 0.01);
-                    if (top != null) AddSeated(asm, e.Screw, e.Seat, Add(end, Mul(o, WasherT / 10)), Mul(o, -1), top);
-                }));
+                    AddSeated(asm, e.Screw, e.Seat, end, Mul(o, -1), hole)));
             }
         }
 
@@ -323,26 +341,31 @@ namespace ShaperAddIn
             return new List<(string, Matrix)> { (SpacerFile(idMm, odMm, lenMm), Frame(c, Perp(dir), dir)) };
         }
 
-        public void CommitSpacer(Edge rim, double[] dir, double idMm, double odMm, double lenMm)
+        public void CommitSpacer(Edge rim, double[] dir, double idMm, double odMm, double lenMm) =>
+            CommitSpacer(rim, dir, SpacerFile(idMm, odMm, lenMm));
+
+        // atCm: start that far out along dir (held by the axis and where it's put, not on the face)
+        public void CommitSpacer(Edge rim, double[] dir, string path, double atCm = 0)
         {
             var (doc, asm) = ActiveAssembly();
-            string path = SpacerFile(idMm, odMm, lenMm);
             TryCircle(rim, out var c, out _, out var r);
             var hole = CylinderFace(rim, r);
             var plate = PlateFace(rim);
             Tx(doc, "Shaper: spacer", () =>
             {
-                var occ = asm.Occurrences.Add(Keep(doc, path), Frame(c, Perp(dir), dir));
+                var m = Frame(Add(c, Mul(dir, atCm)), Perp(dir), dir);
+                var occ = asm.Occurrences.Add(Keep(doc, path), m);
                 Anchored(doc, new object[] { hole, plate }.Where(x => x != null), () =>
                 {
                     var cons = asm.Constraints;
                     if (hole != null)
                         cons.AddMateConstraint(AxisProxy(occ, 2), hole, 0.0, InferredTypeEnum.kNoInference, InferredTypeEnum.kInferredLine);
-                    if (plate != null)
+                    if (plate != null && atCm == 0)
                     {
                         occ.CreateGeometryProxy(((PartComponentDefinition)occ.Definition).WorkPlanes[3], out object xy);
                         cons.AddFlushConstraint(xy, plate, 0.0);   // the spacer's end on the plate's inside face
                     }
+                    else occ.Transformation = m;   // the axis mate slides its origin onto the hole: put it back
                 });
             });
         }
