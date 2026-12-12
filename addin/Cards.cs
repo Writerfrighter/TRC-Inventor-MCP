@@ -400,7 +400,8 @@ namespace ShaperAddIn
 
         // Two parallel rims: a belt (or chain) between them. Belts insert a pulley on each rim,
         // from the library when one matches or generated, plus the belt; chains are size info only.
-        CardLine BeltLine(Edge e1, Edge e2, double centerMm, double rA, double rB, string type = null, string bore = null)
+        CardLine BeltLine(Edge e1, Edge e2, double centerMm, double rA, double rB, string type = null, string bore = null,
+                          double midA = double.NaN, double midB = double.NaN)
         {
             var allTypes = Core.BeltProfiles.Select(b => b.Name).Concat(Calc.Chains.Keys).ToList();
             var pType = new Pill { Label = "Type", Options = allTypes, Index = Math.Max(0, allTypes.IndexOf(type ?? _core.Setting("belt", "GT2 3mm"))) };
@@ -488,6 +489,7 @@ namespace ShaperAddIn
                 Bore = Core.Bores[pBore.Index], SpacerMm = Core.Spacers[pSpacer.Index],
                 LibA = LibPath(libA, pSrcA, GeneratedA()),
                 LibB = LibPath(libB, pSrcB, GeneratedB()),
+                MidA = midA, MidB = midB,
             };
 
             Update();
@@ -866,17 +868,18 @@ namespace ShaperAddIn
                 // COTS only when every pulley has one, so their teeth (and the belt) share one plane
                 List<string> Libs() { var l = d.Teeth.Select(LibFor).ToList(); return l.Any(x => x == null) ? l.Select(_ => (string)null).ToList() : l; }
                 pl.Changed = _ => { };
-                pl.Preview = () => _core.PreviewPulleys(rims, prof, d.Teeth, Core.Bores[pBoreP.Index], ws[pWidth.Index], Libs(), d.LengthMm);
+                var mids = d.Circles.Select((c, i) => _core.MidAt(c, rims[i])).ToList();   // pulleys out at their layout sketch
+                pl.Preview = () => _core.PreviewPulleys(rims, prof, d.Teeth, Core.Bores[pBoreP.Index], ws[pWidth.Index], Libs(), d.LengthMm, mids);
                 pl.Commit = () =>
                 {
-                    _core.CommitPulleys(rims, prof, d.Teeth, Core.Bores[pBoreP.Index], ws[pWidth.Index], Libs(), d.LengthMm);
+                    _core.CommitPulleys(rims, prof, d.Teeth, Core.Bores[pBoreP.Index], ws[pWidth.Index], Libs(), d.LengthMm, mids);
                     return pl.Title;
                 };
                 return pl;
             }
             if (d.Kind == "belt")
             {
-                var l = BeltLine(eA, eB, d.CenterMm, d.A.R * 10, d.B.R * 10, d.Type, StackBore(d.A.S));
+                var l = BeltLine(eA, eB, d.CenterMm, d.A.R * 10, d.B.R * 10, d.Type, StackBore(d.A.S), _core.MidAt(d.A, eA), _core.MidAt(d.B, eB));
                 if (d.Type == null) l.Note = "no belt type gives whole teeth for these pitch circles · " + l.Note;
                 return l;
             }
@@ -902,12 +905,13 @@ namespace ShaperAddIn
             string Lib(List<Part> lib, Pill p) => p.Index < lib.Count ? _core.Lib.AbsPath(lib[p.Index]) : null;
             double W() => widths[pW.Index];
             line.Changed = _ => { };
-            line.Preview = () => _core.PreviewGear(eA, Lib(libA, pA), d.Module, d.ZA, Core.Bores[pBore.Index], W())
-                .Concat(_core.PreviewGear(eB, Lib(libB, pB), d.Module, d.ZB, Core.Bores[pBore.Index], W())).ToList();
+            double midA = _core.MidAt(d.A, eA), midB = _core.MidAt(d.B, eB);   // gears out at their layout sketch
+            line.Preview = () => _core.PreviewGear(eA, Lib(libA, pA), d.Module, d.ZA, Core.Bores[pBore.Index], W(), midA)
+                .Concat(_core.PreviewGear(eB, Lib(libB, pB), d.Module, d.ZB, Core.Bores[pBore.Index], W(), midB)).ToList();
             line.Commit = () =>
             {
-                _core.CommitGear(eA, Lib(libA, pA), d.Module, d.ZA, Core.Bores[pBore.Index], W());
-                _core.CommitGear(eB, Lib(libB, pB), d.Module, d.ZB, Core.Bores[pBore.Index], W());
+                _core.CommitGear(eA, Lib(libA, pA), d.Module, d.ZA, Core.Bores[pBore.Index], W(), midA);
+                _core.CommitGear(eB, Lib(libB, pB), d.Module, d.ZB, Core.Bores[pBore.Index], W(), midB);
                 return line.Title;
             };
             return line;

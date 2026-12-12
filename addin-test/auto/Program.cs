@@ -114,7 +114,13 @@ static class Program
                     double ux = k * dx / d - h * dy / d, uy = k * dy / d + h * dx / d;
                     lay.SketchLines.AddByTwoPoints(tg.CreatePoint2d(a.X + ra * ux, a.Y + ra * uy), tg.CreatePoint2d(b.X + rb * ux, b.Y + rb * uy));
                 }
-                Circle(bearings[0], 1.27 * 30 / 20); Circle(bearings[1], 1.27 * 48 / 20);           // gears touch: 20 DP 30T + 48T (WCP)
+                // the gears' sketch is on a plane 20 mm out from the plate's inside face: they go there, spacers behind
+                var gwp = cd.WorkPlanes.AddByPlaneAndOffset(cd.WorkPlanes[3], 0.635 + 2.0);
+                gwp.Visible = false;
+                var glay = cd.Sketches.Add(gwp);
+                glay.Name = "Gear layout";
+                glay.SketchCircles.AddByCenterRadius(tg.CreatePoint2d(bearings[0].Item1, bearings[0].Item2), 1.27 * 30 / 20).Construction = true;   // 20 DP 30T + 48T (WCP)
+                glay.SketchCircles.AddByCenterRadius(tg.CreatePoint2d(bearings[1].Item1, bearings[1].Item2), 1.27 * 48 / 20).Construction = true;
                 Circle(bearings[2], Htd(20)); Circle(bearings[3], Htd(28));                           // belt, both sides
                 Tangent(bearings[2], Htd(20), bearings[3], Htd(28), 1); Tangent(bearings[2], Htd(20), bearings[3], Htd(28), -1);
                 var tri = new[] { (bearings[4], Gt2(24)), (bearings[6], Gt2(36)), (bearings[5], Gt2(24)) };   // counter-clockwise: the right side (-1) is outside

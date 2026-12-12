@@ -34,6 +34,7 @@ namespace ShaperAddIn
         public Bore Bore;
         public double SpacerMm;        // generated pulleys: a boss this tall on both faces, around the bore
         public string LibA, LibB;      // library pulley file, or null to generate
+        public double MidA = double.NaN, MidB = double.NaN;   // cm out from each rim's plate face to the pulley's middle (its layout sketch); NaN: back on the face
     }
 
     public partial class Core
@@ -118,6 +119,7 @@ namespace ShaperAddIn
         {
             yield return (g.Path, g.M);
             if (g.Twin != null) yield return (g.Path, g.Twin);
+            if (g.Spacer != null) yield return (g.Spacer, g.SpacerM);
         }
 
         // ------------------------------------------------------------------ generated parts
@@ -328,6 +330,38 @@ namespace ShaperAddIn
             public double MidCm;           // pulley middle, along its axis from the plate face
             public int AxisIndex = 2;      // the part's own axis (work axis index - 1); -1 = not through its origin
             public Matrix Twin;            // a second, flipped copy (a pulley made of two ends), or null
+            public double Lift;            // cm off the plate face (out to its layout sketch), a spacer filling it
+            public string Spacer;
+            public Matrix SpacerM;
+            public double SpacerId, SpacerOd;
+        }
+
+        // Spacer on a shaft between a plate and a pulley or gear: clears the shaft (ID), mm.
+        static (double Id, double Od) ShaftSpacer(Bore bore) => bore?.Name switch
+        {
+            "1/2\" hex" => (14.8, 19.05), "3/8\" hex" => (11.2, 15.875), "8mm REX" => (8.2, 14), "5mm hex" => (5.9, 10),
+            _ => (bore?.Size + 0.2 ?? 13, (bore?.Size ?? 12.8) + 6),
+        };
+
+        // A pulley or gear whose layout sketch is out in the gap: its middle on the sketch plane
+        // (midAt cm out from the plate face) and a spacer from the face to its back.
+        Placed Lifted(Placed g, HoleInfo h, Bore bore, double midAt)
+        {
+            if (double.IsNaN(midAt)) return g;
+            double lift = midAt - g.MidCm;
+            if (lift < 0.03) return g;   // the sketch is within the part: back on the face, as without one
+            var outward = Mul(h.Dir, -1);
+            var t = _tg.CreateMatrix();
+            t.SetTranslation(Vec(Mul(outward, lift)));
+            g.M.TransformBy(t);
+            g.Twin?.TransformBy(t);
+            var (id, od) = ShaftSpacer(bore);
+            g.Lift = lift;
+            g.SpacerId = id;
+            g.SpacerOd = od;
+            g.Spacer = SpacerFile(id, od, Math.Round(lift * 10, 2));
+            g.SpacerM = Frame(h.Center, Perp(outward), outward);
+            return g;
         }
 
         // Where a pulley sits on a rim: its back against the plate face, axis out of the hole.
@@ -388,12 +422,12 @@ namespace ShaperAddIn
             string warn = "";
             if (Math.Abs(Dot(Sub(hb.Center, ha.Center), outward)) > 0.05)
                 warn = "The two rims aren't on the same plane; the belt follows the first one.";
-            var a = PlacePulley(p.LibA, p, p.ZA, ha);
-            var b = PlacePulley(p.LibB, p, p.ZB, hb);
+            var a = Lifted(PlacePulley(p.LibA, p, p.ZA, ha), ha, p.Bore, p.MidA);
+            var b = Lifted(PlacePulley(p.LibB, p, p.ZB, hb), hb, p.Bore, p.MidB);
             var toB = Sub(hb.Center, ha.Center);
             var x = Sub(toB, Mul(outward, Dot(toB, outward)));
             double center = Len(x) * 10;
-            var beltOrigin = Add(ha.Center, Mul(outward, a.MidCm - p.WidthMm / 20));
+            var beltOrigin = Add(ha.Center, Mul(outward, a.Lift + a.MidCm - p.WidthMm / 20));
             var belt = new Placed { Path = BeltFile(p.Belt, p.ZA, p.ZB, center, p.WidthMm), M = Frame(beltOrigin, Mul(x, 1 / Len(x)), outward) };
             return (a, b, belt, ha, hb, warn);
         }
@@ -444,7 +478,8 @@ namespace ShaperAddIn
                     {
                         if (pl.AxisIndex >= 0 && h.Face != null) cons.AddMateConstraint(AxisProxy(occ, pl.AxisIndex), h.Face, 0.0,
                                 InferredTypeEnum.kNoInference, InferredTypeEnum.kInferredLine);   // the hole's axis, not its surface
-                        if (pl.Path.StartsWith(GeneratedDir, StringComparison.OrdinalIgnoreCase) && PlateFace(rim) is Face plate)
+                        if (pl.Lift > 0) occ.Transformation = pl.M;   // out at its sketch: held there, the spacer fills the gap
+                        else if (pl.Path.StartsWith(GeneratedDir, StringComparison.OrdinalIgnoreCase) && PlateFace(rim) is Face plate)
                         {
                             occ.CreateGeometryProxy(((PartComponentDefinition)occ.Definition).WorkPlanes[3], out object xy);
                             cons.AddFlushConstraint(xy, plate, 0.0);   // back of the pulley on the plate
@@ -480,6 +515,8 @@ namespace ShaperAddIn
             });
             if (p.LibA != null) AddRecent(p.LibA);
             if (p.LibB != null) AddRecent(p.LibB);
+            foreach (var (pl, rim, h) in new[] { (a, p.EA, ha), (b, p.EB, hb) })   // spacers out to pulleys at their sketch
+                if (pl.Lift > 0) CommitSpacer(rim, Mul(h.Dir, -1), pl.SpacerId, pl.SpacerOd, Math.Round(pl.Lift * 10, 2));
             return warn;
         }
     }

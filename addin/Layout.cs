@@ -18,6 +18,7 @@ namespace ShaperAddIn
         public Stack S;
         public double R;          // cm
         public int Plate;         // the plate whose sketch has it; 0 = an assembly sketch
+        public double[] Q;        // its centre on the sketch plane (assembly space): how far out the part goes
     }
 
     public class Drive
@@ -116,7 +117,7 @@ namespace ShaperAddIn
                                                        && x.Holes.All(h => Math.Abs(h.R - c.Radius) > 0.005));
                     if (s == null) continue;
                     var pc = circles.FirstOrDefault(x => x.S == s && Math.Abs(x.R - c.Radius) < 1e-3);
-                    if (pc == null) circles.Add(pc = new PitchCircle { S = s, R = c.Radius, Plate = plate });
+                    if (pc == null) circles.Add(pc = new PitchCircle { S = s, R = c.Radius, Plate = plate, Q = q });
                     local.Add((c, pc));
                 }
                 foreach (SketchLine l in sk.SketchLines)
@@ -278,25 +279,35 @@ namespace ShaperAddIn
             return path;
         }
 
-        Placed PlaceGear(string libPath, double module, int teeth, Bore bore, double widthMm, HoleInfo h)
+        // midAt: cm out from the plate face to the gear's middle (its layout sketch); NaN: back on the face
+        Placed PlaceGear(string libPath, double module, int teeth, Bore bore, double widthMm, HoleInfo h, double midAt = double.NaN)
         {
-            if (libPath != null) return PlaceLibraryDisc(libPath, h);
+            if (libPath != null) return Lifted(PlaceLibraryDisc(libPath, h), h, bore, midAt);
             var outward = Mul(h.Dir, -1);
-            return new Placed { Path = GearFile(module, teeth, bore, widthMm), M = Frame(h.Center, Perp(outward), outward), MidCm = widthMm / 20 };
+            return Lifted(new Placed { Path = GearFile(module, teeth, bore, widthMm), M = Frame(h.Center, Perp(outward), outward), MidCm = widthMm / 20 }, h, bore, midAt);
         }
 
-        public List<(string Path, Matrix M)> PreviewGear(Edge rim, string libPath, double module, int teeth, Bore bore, double widthMm)
+        public List<(string Path, Matrix M)> PreviewGear(Edge rim, string libPath, double module, int teeth, Bore bore, double widthMm, double midAt = double.NaN) =>
+            Items(PlaceGear(libPath, module, teeth, bore, widthMm, Hole(rim), midAt)).ToList();
+
+        public void CommitGear(Edge rim, string libPath, double module, int teeth, Bore bore, double widthMm, double midAt = double.NaN) =>
+            CommitDisc(rim, PlaceGear(libPath, module, teeth, bore, widthMm, Hole(rim), midAt), libPath);
+
+        // How far out from the rim's plate face a pitch circle's sketch is (cm), NaN when on the face or behind it.
+        public double MidAt(PitchCircle c, Edge rim)
         {
-            var g = PlaceGear(libPath, module, teeth, bore, widthMm, Hole(rim));
-            return new List<(string, Matrix)> { (g.Path, g.M) };
+            if (c?.Q == null) return double.NaN;
+            var h = Hole(rim);
+            double d = Dot(Sub(c.Q, h.Center), Mul(h.Dir, -1));
+            return d > 0.05 ? d : double.NaN;
         }
-
-        public void CommitGear(Edge rim, string libPath, double module, int teeth, Bore bore, double widthMm) =>
-            CommitDisc(rim, PlaceGear(libPath, module, teeth, bore, widthMm, Hole(rim)), libPath);
 
         // A single pulley (for belts around three or more): library part, or generated.
-        Placed PlaceOnePulley(Edge rim, BeltProfile b, int teeth, Bore bore, double widthMm, string libPath) =>
-            PlacePulley(libPath, new BeltPlan { Belt = b, Bore = bore, WidthMm = widthMm }, teeth, Hole(rim));
+        Placed PlaceOnePulley(Edge rim, BeltProfile b, int teeth, Bore bore, double widthMm, string libPath, double midAt = double.NaN)
+        {
+            var h = Hole(rim);
+            return Lifted(PlacePulley(libPath, new BeltPlan { Belt = b, Bore = bore, WidthMm = widthMm }, teeth, h), h, bore, midAt);
+        }
 
         public List<(string Path, Matrix M)> PreviewPulley(Edge rim, BeltProfile b, int teeth, Bore bore, double widthMm, string libPath)
         {
@@ -308,7 +319,7 @@ namespace ShaperAddIn
 
         // The belt around pulleys on these rims (all on one plate face), centred on the pulleys' teeth.
         // libs: each pulley's library file or null (generated), as the pulleys were placed.
-        (string Path, Matrix M) LoopBelt(List<Edge> rims, BeltProfile b, List<int> teeth, Bore bore, double widthMm, List<string> libs, double lengthMm)
+        (string Path, Matrix M) LoopBelt(List<Edge> rims, BeltProfile b, List<int> teeth, Bore bore, double widthMm, List<string> libs, double lengthMm, List<double> mids)
         {
             var h0 = Hole(rims[0]);
             var outward = Mul(h0.Dir, -1);
@@ -317,18 +328,23 @@ namespace ShaperAddIn
             var pts = rims.Select((r, i) => { var c = Sub(Hole(r).Center, h0.Center); return (X: Dot(c, u) * 10, Y: Dot(c, v) * 10, Teeth: teeth[i]); }).ToList();
             double mx = pts.Average(q => q.X), my = pts.Average(q => q.Y);
             pts = pts.OrderBy(q => Math.Atan2(q.Y - my, q.X - mx)).ToList();   // counter-clockwise
-            double mid = PlaceOnePulley(rims[0], b, teeth[0], bore, widthMm, libs[0]).MidCm;   // the first pulley's tooth middle
+            var first = PlaceOnePulley(rims[0], b, teeth[0], bore, widthMm, libs[0], mids[0]);
+            double mid = first.Lift + first.MidCm;   // the first pulley's tooth middle
             return (LoopBeltFile(b, pts, widthMm, lengthMm), Frame(Add(h0.Center, Mul(outward, mid - widthMm / 20)), u, outward));
         }
 
-        public List<(string Path, Matrix M)> PreviewPulleys(List<Edge> rims, BeltProfile b, List<int> teeth, Bore bore, double widthMm, List<string> libs, double lengthMm) =>
-            rims.SelectMany((r, i) => Items(PlaceOnePulley(r, b, teeth[i], bore, widthMm, libs[i])))
-                .Append(LoopBelt(rims, b, teeth, bore, widthMm, libs, lengthMm)).ToList();
-
-        public void CommitPulleys(List<Edge> rims, BeltProfile b, List<int> teeth, Bore bore, double widthMm, List<string> libs, double lengthMm)
+        public List<(string Path, Matrix M)> PreviewPulleys(List<Edge> rims, BeltProfile b, List<int> teeth, Bore bore, double widthMm, List<string> libs, double lengthMm, List<double> mids = null)
         {
-            for (int i = 0; i < rims.Count; i++) CommitDisc(rims[i], PlaceOnePulley(rims[i], b, teeth[i], bore, widthMm, libs[i]), libs[i]);
-            var (path, m) = LoopBelt(rims, b, teeth, bore, widthMm, libs, lengthMm);
+            mids ??= rims.Select(_ => double.NaN).ToList();
+            return rims.SelectMany((r, i) => Items(PlaceOnePulley(r, b, teeth[i], bore, widthMm, libs[i], mids[i])))
+                .Append(LoopBelt(rims, b, teeth, bore, widthMm, libs, lengthMm, mids)).ToList();
+        }
+
+        public void CommitPulleys(List<Edge> rims, BeltProfile b, List<int> teeth, Bore bore, double widthMm, List<string> libs, double lengthMm, List<double> mids = null)
+        {
+            mids ??= rims.Select(_ => double.NaN).ToList();
+            for (int i = 0; i < rims.Count; i++) CommitDisc(rims[i], PlaceOnePulley(rims[i], b, teeth[i], bore, widthMm, libs[i], mids[i]), libs[i]);
+            var (path, m) = LoopBelt(rims, b, teeth, bore, widthMm, libs, lengthMm, mids);
             var (doc, asm) = ActiveAssembly();
             Tx(doc, "Shaper: belt", () => asm.Occurrences.Add(Keep(doc, path), m));   // placed exactly where the pulleys put it
         }
@@ -347,12 +363,12 @@ namespace ShaperAddIn
                     var cons = asm.Constraints;
                     if (g.AxisIndex >= 0 && h.Face != null)
                         cons.AddMateConstraint(AxisProxy(occ, g.AxisIndex), h.Face, 0.0, InferredTypeEnum.kNoInference, InferredTypeEnum.kInferredLine);
-                    if (libPath == null && plate != null)
+                    if (libPath == null && plate != null && g.Lift <= 0)
                     {
                         occ.CreateGeometryProxy(((PartComponentDefinition)occ.Definition).WorkPlanes[3], out object xy);
                         cons.AddFlushConstraint(xy, plate, 0.0);
                     }
-                    else if (libPath != null) occ.Transformation = g.M;   // the axis mate slides its origin onto the hole: put it back on the plate
+                    else occ.Transformation = g.M;   // the axis mate slides its origin onto the hole: put it back (on the plate, or out at its sketch)
                     if (g.Twin != null)   // a pulley's second end, back to back with the first
                     {
                         var ot = asm.Occurrences.Add(Keep(doc, g.Path), g.Twin);
@@ -363,6 +379,7 @@ namespace ShaperAddIn
                 });
             });
             if (libPath != null) AddRecent(libPath);
+            if (g.Lift > 0) CommitSpacer(rim, Mul(h.Dir, -1), g.SpacerId, g.SpacerOd, Math.Round(g.Lift * 10, 2));   // from the plate out to it
         }
     }
 }
