@@ -747,6 +747,7 @@ namespace ShaperAddIn
             var drives = _core.FindDrives(stacks.Where(s => !Core.OnMotorAxis(s, allMounts)).Concat(shafts).ToList()); Lap("drives");
             _core.OnShaft.Clear();
             var mounts = allMounts.Where(m => !m.Taken).ToList();
+            var allStacks = stacks;   // every shaft and standoff, for what belts and gears run into
             stacks = stacks.Where(s => !s.Filled && !Core.OnMotorAxis(s, allMounts)).ToList();
             var lines = new List<CardLine>();
             int k = 0, skipped = 0;
@@ -785,6 +786,7 @@ namespace ShaperAddIn
                 var l = Safe(() => DriveLine(d));
                 if (l == null) { skipped++; continue; }
                 if (l.Error != null) Log.Write($"auto: drive {l.Title}: {l.Error}");
+                if (DriveClash(d, allStacks, stacks) is string clash) { l.Note = "⚠ " + clash + " · " + l.Note; Log.Write($"auto: drive {l.Title}: {clash}"); }
                 var use = new Pill { Label = "Use", Options = { "Yes", "No" } };
                 var inner = l.Changed;
                 l.Changed = p => { if (p != use) inner?.Invoke(p); };
@@ -961,6 +963,68 @@ namespace ShaperAddIn
             return line;
         }
 
+        // What a belt's strands or a gear's teeth run into: another shaft's spacers (1/2" hex: 3/4" OD) or a
+        // standoff's spacer, measured in the drive's plane from the plan, before anything is inserted. Null if clear.
+        internal string DriveClash(Drive d, List<Stack> all, List<Stack> numbered)
+        {
+            var circles = d.Circles ?? new List<PitchCircle> { d.A, d.B };
+            var n = circles[0].S.N;
+            double[] Flat(double[] p) => Core.Sub(p, Core.Mul(n, Core.Dot(p, n)));   // into the drive's plane
+            var own = circles.Select(c => c.S).ToHashSet();
+            var hits = new List<string>();
+            void Check(Func<double[], double> dist, double reach)   // reach: how far the belt or teeth stand out (cm)
+            {
+                foreach (var s in all)
+                {
+                    if (own.Contains(s) || Math.Abs(Core.Dot(s.N, n)) < 0.999 || s.Plates().Count < 2) continue;
+                    string bore = StackBore(s);
+                    double r = bore == "1/2\" hex" ? 0.9525 : bore == "3/8\" hex" ? 0.794 : bore != null ? 0.7 : Core.SpacerOd(s.Holes.Min(h => h.R) * 20, "inch") / 20;
+                    double gap = dist(Flat(s.P)) - r - reach;
+                    if (gap < 0.05)
+                    {
+                        int k = numbered.IndexOf(s);
+                        string what = (k >= 0 ? $"stack {k + 1}" : "existing hardware") + (bore != null ? " (shaft spacers)" : " (standoff)");
+                        hits.Add($"{what}: {(gap < 0 ? $"{-gap * 10:0.0} mm into it" : $"{gap * 10:0.0} mm clear")}");
+                    }
+                }
+            }
+            if (d.Kind == "gear")
+                foreach (var c in circles) { var o = Flat(c.S.P); Check(q => Core.Len(Core.Sub(q, o)), c.R + d.Module / 10); }
+            else
+            {
+                // belt strands: outer tangents (both sides for two pulleys; around a loop, the side away from its middle)
+                var mid = Core.Mul(circles.Aggregate(new double[3], (a, c) => Core.Add(a, Flat(c.S.P))), 1.0 / circles.Count);
+                int m = circles.Count == 2 ? 1 : circles.Count;
+                for (int i = 0; i < m; i++)
+                {
+                    PitchCircle A = circles[i], B = circles[(i + 1) % circles.Count];
+                    double[] ca = Flat(A.S.P), cb = Flat(B.S.P), dv = Core.Sub(cb, ca);
+                    double D = Core.Len(dv);
+                    if (D < 1e-6) continue;
+                    var u = Core.Mul(dv, 1 / D);
+                    var v = Core.Cross(n, u);
+                    double kk = (A.R - B.R) / D, mm = Math.Sqrt(Math.Max(0, 1 - kk * kk));
+                    foreach (int side in new[] { 1, -1 })
+                    {
+                        var nn = Core.Add(Core.Mul(u, kk), Core.Mul(v, side * mm));
+                        if (circles.Count > 2 && Core.Dot(nn, Core.Sub(Core.Mul(Core.Add(ca, cb), 0.5), mid)) < 0) continue;
+                        double[] p1 = Core.Add(ca, Core.Mul(nn, A.R)), p2 = Core.Add(cb, Core.Mul(nn, B.R));
+                        Check(q => SegDist(q, p1, p2), 0.15);   // a belt stands ~1.5 mm off its pitch line
+                    }
+                }
+            }
+            hits = hits.Distinct().ToList();
+            return hits.Count == 0 ? null : (d.Kind == "gear" ? "gear overlaps " : "belt runs into ") + string.Join(", ", hits.Take(3))
+                + (hits.Count > 3 ? $" and {hits.Count - 3} more" : "");
+        }
+
+        static double SegDist(double[] q, double[] a, double[] b)
+        {
+            var ab = Core.Sub(b, a);
+            double t = Math.Clamp(Core.Dot(Core.Sub(q, a), ab) / Math.Max(Core.Dot(ab, ab), 1e-12), 0, 1);
+            return Core.Len(Core.Sub(q, Core.Add(a, Core.Mul(ab, t))));
+        }
+
         // Spacers on a shaft around its pulleys and gears (WCP stacks on hex), planned after its drives.
         internal CardLine ShaftSpacerLine(Stack s)
         {
@@ -1125,6 +1189,8 @@ namespace ShaperAddIn
             var sw = Stopwatch.StartNew();
             int done = 0;
             var failed = new List<string>();
+            int before = 0;
+            try { before = _core.ActiveAssembly().Def.Occurrences.Count; } catch (Exception) { }
             try
             {
                 _core.OneUndo("Shaper: auto-assemble", () =>
@@ -1137,7 +1203,12 @@ namespace ShaperAddIn
                     foreach (var l in lines.Where(l => l.AfterAll != null))
                         try { l.AfterAll(); } catch (Exception e) { Log.Write("auto after: " + e); }
                 });
+                // what the insert ran into: belts through spacers, parts sketched over each other
+                var overlaps = new List<string>();
+                try { overlaps = _core.Overlaps(before); } catch (Exception e) { Log.Write("auto overlaps: " + e); }
+                foreach (var o in overlaps) Log.Write("auto overlap: " + o);
                 _say($"Auto-assembled {done} of {lines.Count} in {sw.Elapsed.TotalSeconds:0.0} s (one undo)."
+                     + (overlaps.Count > 0 ? $" Overlaps ({overlaps.Count}): " + string.Join("; ", overlaps.Take(3)) + (overlaps.Count > 3 ? "; more in the log" : "") + "." : " No overlaps.")
                      + (failed.Count > 0 ? " Failed: " + string.Join("; ", failed.Take(3)) : "")
                      + (left.Count > 0 ? $" Left out {left.Count}: " + string.Join("; ", left.Take(3).Select(l => $"{l.Title}: {l.Error}")) : ""));
             }

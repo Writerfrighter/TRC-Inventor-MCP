@@ -144,7 +144,11 @@ namespace ShaperAddIn
                     }
             // two mounts on one plate closer than a motor is wide (alternate or slotted patterns): one motor,
             // on the one with the most holes (the spindexer plate got two NEOs inside each other)
-            return mounts.Where(m => !mounts.Any(o => o != m && o.PlateName == m.PlateName && Len(Sub(o.C, m.C)) < 2.4 * Math.Max(o.R, m.R)
+            // the same goes for mounts on one axis in two plates (the spindexer's top and bottom plates both have a NEO pattern)
+            bool Clash(MotorMount o, MotorMount m) =>
+                (o.PlateName == m.PlateName && Len(Sub(o.C, m.C)) < 2.4 * Math.Max(o.R, m.R))
+                || (Dot(o.Out, m.Out) > 0.999 && LineDist(o.C, o.Out, m.C) < 0.05);   // facing the same way: inside each other (opposite ways is a motor each side)
+            return mounts.Where(m => !mounts.Any(o => o != m && Clash(o, m)
                 && (o.Holes.Count > m.Holes.Count || (o.Holes.Count == m.Holes.Count && mounts.IndexOf(o) < mounts.IndexOf(m))))).ToList();
         }
 

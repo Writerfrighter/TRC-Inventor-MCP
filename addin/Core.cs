@@ -126,7 +126,7 @@ namespace ShaperAddIn
         public static double Dot(double[] a, double[] b) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
         public static double Len(double[] a) => Math.Sqrt(Dot(a, a));
         static double[] Unit(double[] a) => Mul(a, 1 / Len(a));
-        static double[] Cross(double[] a, double[] b) =>
+        internal static double[] Cross(double[] a, double[] b) =>
             new[] { a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0] };
         static double[] Perp(double[] v) => Unit(Cross(v, Math.Abs(v[0]) < 0.9 ? new[] { 1.0, 0, 0 } : new[] { 0, 1.0, 0 }));
         Point Pt(double[] a) => _tg.CreatePoint(a[0], a[1], a[2]);

@@ -193,6 +193,11 @@ static class Program
         var lib = new Library(@"C:\Users\NoahJ\Documents\GitHub\Inventor\CADLibrary", Store.PathOf("library_index.json"));
         lib.Load();
         core.Lib = lib;
+        if (args[0] == "libparts")   // AutoTest libparts: every catalog part Shaper models, made into the CAD library
+        {
+            foreach (var f in core.MakeLibraryParts()) Console.WriteLine("part " + f);
+            return 0;
+        }
         if (args[0] == "gear-test") args[0] = GearPlate(app);
         if (args[0] == "motor-test") args[0] = MotorPlate(app);
         bool demo = args[0] == "demo";
@@ -350,6 +355,7 @@ static class Program
                     + string.Join("/", (d.Circles ?? new System.Collections.Generic.List<PitchCircle> { d.A, d.B }).Select(c => $"{c.R * 20:0.###}")) + " mm"
                     + (d.Circles != null ? $", belt {d.LengthMm:0.#} mm" : ""));
                 var l = cards.DriveLine(d);
+                Console.WriteLine("   clash: " + (cards.DriveClash(d, all, stacks) ?? "none"));
                 Console.WriteLine($"   [{l.Kind}] {l.Title} | {l.Note} | {string.Join(", ", l.Pills.Select(p => p.Label + "=" + p.Value))}" + (l.Error != null ? " | ERROR " + l.Error : ""));
                 lines.Add((d.A.S, l));
             }
@@ -433,6 +439,9 @@ static class Program
                         Console.WriteLine($"   {occ.Name}: box {rb.MinPoint.X * 10:0.#},{rb.MinPoint.Y * 10:0.#},{rb.MinPoint.Z * 10:0.#} .. {rb.MaxPoint.X * 10:0.#},{rb.MaxPoint.Y * 10:0.#},{rb.MaxPoint.Z * 10:0.#} mm");
                     }
                 Console.WriteLine($"constraints {def.Constraints.Count}, unhealthy {bad}");
+                var ov = core.Overlaps(n0);   // the add-in's own check after Enter
+                Console.WriteLine($"Core.Overlaps: {ov.Count}");
+                foreach (var ovl in ov.Take(20)) Console.WriteLine("   CORE " + ovl);
                 {   // overlaps, except threaded parts (threads aren't modeled, so a screw always overlaps its hole)
                     var everything = app.TransientObjects.CreateObjectCollection();
                     foreach (ComponentOccurrence occ in def.Occurrences) everything.Add(occ);

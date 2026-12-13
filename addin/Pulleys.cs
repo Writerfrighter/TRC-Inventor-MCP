@@ -389,6 +389,15 @@ namespace ShaperAddIn
                 for (double t = w.In * 2.54; lenCm >= t - 1e-4; lenCm -= t) yield return (WcpSpacerFile(w, half), t);
         }
 
+        // Every catalog part Shaper models into the library, made at once (so a full set can be committed)
+        internal List<string> MakeLibraryParts()
+        {
+            var made = WcpSpacers.SelectMany(w => new[] { WcpSpacerFile(w, true), WcpSpacerFile(w, false) }).ToList();
+            foreach (var (name, quarter) in new[] { ("1/4-20 UNC", true), ("#10-32 UNF", false) })
+                made.Add(FlangedButtonFile(Fasteners.Inch.First(x => x.Name == name), quarter));
+            return made;
+        }
+
         string WcpSpacerFile((double In, string Label, string Half, string ThreeEighths) w, bool half)
         {
             string sku = half ? w.Half : w.ThreeEighths;

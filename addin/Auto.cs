@@ -453,6 +453,57 @@ namespace ShaperAddIn
             });
         }
 
+        // Overlaps between what an insert added (occurrences after the first `before`) and the parts around it,
+        // worst first; screws and nuts are left out (their threads aren't modeled, so they always overlap).
+        public List<string> Overlaps(int before)
+        {
+            var (_, asm) = ActiveAssembly();
+            var added = new List<ComponentOccurrence>();
+            var old = new List<ComponentOccurrence>();
+            int i = 0;
+            foreach (ComponentOccurrence o in asm.Occurrences)
+            {
+                i++;
+                if (o.Suppressed) continue;
+                (i > before ? added : old).Add(o);
+            }
+            if (added.Count == 0) return new List<string>();
+            double[] lo = { 1e9, 1e9, 1e9 }, hi = { -1e9, -1e9, -1e9 };
+            foreach (var o in added)
+            {
+                var b = o.RangeBox;
+                double[] a0 = P(b.MinPoint), a1 = P(b.MaxPoint);
+                for (int k = 0; k < 3; k++) { lo[k] = Math.Min(lo[k], a0[k]); hi[k] = Math.Max(hi[k], a1[k]); }
+            }
+            bool Near(ComponentOccurrence o)   // only parts whose box meets the added parts' box: a whole robot is slow
+            {
+                var b = o.RangeBox;
+                double[] a0 = P(b.MinPoint), a1 = P(b.MaxPoint);
+                return Enumerable.Range(0, 3).All(k => a0[k] <= hi[k] && a1[k] >= lo[k]);
+            }
+            bool Threaded(ComponentOccurrence o)
+            {
+                try
+                {
+                    string f = ((Document)o.Definition.Document).FullFileName;
+                    return System.Text.RegularExpressions.Regex.IsMatch(f, @"content ?center|\\flanged button head\\", System.Text.RegularExpressions.RegexOptions.IgnoreCase);   // the team's is CADLibrary\ContentCenter
+                }
+                catch (System.Exception) { return false; }
+            }
+            ObjectCollection Set(IEnumerable<ComponentOccurrence> os) { var c = App.TransientObjects.CreateObjectCollection(); foreach (var o in os) c.Add(o); return c; }
+            var found = new List<InterferenceResult>();
+            var mine = added.Where(o => !Threaded(o)).ToList();
+            var around = old.Where(o => !Threaded(o) && Near(o)).ToList();
+            try
+            {
+                if (mine.Count > 1) found.AddRange(asm.AnalyzeInterference(Set(mine)).Cast<InterferenceResult>());
+                if (mine.Count > 0 && around.Count > 0) found.AddRange(asm.AnalyzeInterference(Set(mine), Set(around)).Cast<InterferenceResult>());
+            }
+            catch (System.Exception e) { Log.Write("overlaps: " + e.Message); }
+            return found.Where(r => r.Volume * 1000 > 0.5).OrderByDescending(r => r.Volume)
+                .Select(r => $"{r.OccurrenceOne.Name} x {r.OccurrenceTwo.Name} ({r.Volume * 1000:0.#} mm3)").ToList();
+        }
+
         // Several inserts as one undo step (the inserts' own transactions nest inside it).
         public void OneUndo(string name, Action body)
         {
