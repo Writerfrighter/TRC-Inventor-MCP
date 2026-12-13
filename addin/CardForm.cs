@@ -33,6 +33,7 @@ namespace ShaperAddIn
         public Func<string> Commit;                                       // null: info only
         public Action<Pill> Changed;                                      // a pill changed: re-plan
         public bool Indent;                                               // an item shown under its group's row
+        public Action AfterAll;                                           // after every line of an insert (gears clock their teeth once their shafts are full)
     }
 
     class CardForm : Form

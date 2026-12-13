@@ -952,8 +952,10 @@ namespace ShaperAddIn
                 .Concat(_core.PreviewGear(eB, Lib(libB, pB), d.Module, d.ZB, Core.Bores[pBore.Index], W(), midB)).ToList();
             line.Commit = () =>
             {
-                _core.CommitGear(eA, Lib(libA, pA), d.Module, d.ZA, Core.Bores[pBore.Index], W(), midA);
-                _core.CommitGear(eB, Lib(libB, pB), d.Module, d.ZB, Core.Bores[pBore.Index], W(), midB);
+                var oa = _core.CommitGear(eA, Lib(libA, pA), d.Module, d.ZA, Core.Bores[pBore.Index], W(), midA);
+                var ob = _core.CommitGear(eB, Lib(libB, pB), d.Module, d.ZB, Core.Bores[pBore.Index], W(), midB);
+                // the teeth are clocked once B's shaft is full (its spacers come later in the insert)
+                line.AfterAll = () => { if (oa != null && ob != null) _core.ClockMesh(oa, ob, d.B.S, d.ZB); };
                 return line.Title;
             };
             return line;
@@ -1132,6 +1134,8 @@ namespace ShaperAddIn
                         try { l.Commit(); done++; }
                         catch (Exception e) { failed.Add($"{l.Title}: {e.Message}"); Log.Write("auto insert: " + e); }
                     }
+                    foreach (var l in lines.Where(l => l.AfterAll != null))
+                        try { l.AfterAll(); } catch (Exception e) { Log.Write("auto after: " + e); }
                 });
                 _say($"Auto-assembled {done} of {lines.Count} in {sw.Elapsed.TotalSeconds:0.0} s (one undo)."
                      + (failed.Count > 0 ? " Failed: " + string.Join("; ", failed.Take(3)) : "")

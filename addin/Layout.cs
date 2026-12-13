@@ -292,7 +292,7 @@ namespace ShaperAddIn
         public List<(string Path, Matrix M)> PreviewGear(Edge rim, string libPath, double module, int teeth, Bore bore, double widthMm, double midAt = double.NaN) =>
             Items(PlaceGear(libPath, module, teeth, bore, widthMm, Hole(rim), midAt)).ToList();
 
-        public void CommitGear(Edge rim, string libPath, double module, int teeth, Bore bore, double widthMm, double midAt = double.NaN) =>
+        public ComponentOccurrence CommitGear(Edge rim, string libPath, double module, int teeth, Bore bore, double widthMm, double midAt = double.NaN) =>
             CommitDisc(rim, PlaceGear(libPath, module, teeth, bore, widthMm, Hole(rim), midAt), libPath);
 
         // How far out from the rim's plate face a pitch circle's sketch is (cm), NaN when on the face or behind it.
@@ -355,14 +355,15 @@ namespace ShaperAddIn
         }
 
         // Coaxial with the hole; a generated part's back also flush on the plate face.
-        void CommitDisc(Edge rim, Placed g, string libPath)
+        ComponentOccurrence CommitDisc(Edge rim, Placed g, string libPath)
         {
             var (doc, asm) = ActiveAssembly();
             var h = Hole(rim);
             var plate = PlateFace(rim);
+            ComponentOccurrence placed = null;
             Tx(doc, "Shaper: gear or pulley", () =>
             {
-                var occ = asm.Occurrences.Add(Keep(doc, g.Path), g.M);
+                var occ = placed = asm.Occurrences.Add(Keep(doc, g.Path), g.M);
                 Anchored(doc, new object[] { h.Face, plate }.Where(x => x != null), () =>
                 {
                     var cons = asm.Constraints;
@@ -384,6 +385,50 @@ namespace ShaperAddIn
                 });
             });
             if (libPath != null) AddRecent(libPath);
+            return placed;
+        }
+
+        // Meshing gears: the models' tooth phases are arbitrary, so the teeth overlap. Turn gear B by eighths of
+        // a tooth to the phase that overlaps least, and everything else on its shaft with it (the hex bores stay
+        // lined up); a motor's pinion turns alone. Run after the shaft's spacers are in.
+        public void ClockMesh(ComponentOccurrence a, ComponentOccurrence b, Stack s, int teethB)
+        {
+            var (doc, asm) = ActiveAssembly();
+            double Overlap()
+            {
+                var c1 = App.TransientObjects.CreateObjectCollection(); c1.Add(a);
+                var c2 = App.TransientObjects.CreateObjectCollection(); c2.Add(b);
+                try { return asm.AnalyzeInterference(c1, c2).Cast<InterferenceResult>().Sum(r => r.Volume); }
+                catch (Exception) { return 0; }
+            }
+            Matrix Turn(double ang) { var m = _tg.CreateMatrix(); m.SetToRotation(ang, Vec(s.N), Pt(s.P)); return m; }
+            double best = Overlap(), pick = 0;
+            if (best < 1e-6) return;
+            var start = b.Transformation;
+            for (int k = 1; k < 8 && best > 1e-6; k++)
+            {
+                double ang = k * 2 * Math.PI / teethB / 8;
+                var t = start.Copy();
+                t.TransformBy(Turn(ang));
+                b.Transformation = t;
+                double v = Overlap();
+                if (v < best) (best, pick) = (v, ang);
+            }
+            b.Transformation = start;
+            if (pick == 0) return;
+            var on = new List<ComponentOccurrence> { b };
+            if (s.ShaftBore == null)
+                foreach (ComponentOccurrence o in asm.Occurrences)
+                {
+                    if (o.Grounded || on.Contains(o)) continue;
+                    var box = o.RangeBox;
+                    if (LineDist(s.P, s.N, Mul(Add(P(box.MinPoint), P(box.MaxPoint)), 0.5)) < 0.05) on.Add(o);
+                }
+            Tx(doc, "Shaper: clock gears", () =>
+            {
+                foreach (var o in on) { var t = o.Transformation; t.TransformBy(Turn(pick)); o.Transformation = t; }
+            });
+            Log.Write($"clock: {b.Name} turned {pick * 180 / Math.PI:0.00} deg with {on.Count - 1} parts on its shaft; overlap {best * 1000:0.#} mm3");
         }
     }
 }

@@ -420,6 +420,8 @@ static class Program
                 {
                     foreach (var (_, l) in lines.Where(x => x.l.Commit != null && x.l.Error == null))
                         try { Console.WriteLine("   done: " + l.Commit()); ok++; } catch (Exception e) { Console.WriteLine($"   FAIL {l.Title}: " + (fails++ == 0 ? e.ToString() : e.Message)); }
+                    foreach (var (_, l) in lines.Where(x => x.l.AfterAll != null))   // as the add-in: gears clock after everything
+                        try { l.AfterAll(); Console.WriteLine("   after: " + l.Title); } catch (Exception e) { Console.WriteLine($"   AFTER FAIL {l.Title}: {e.Message}"); }
                 });
                 var after = core.FindStacks();
                 Console.WriteLine($"inserted {ok} lines, {def.Occurrences.Count - n0} occurrences in {sw.Elapsed.TotalSeconds:0.0} s; stacks left empty: {after.Count(s => !s.Filled)}, drives left: {core.FindDrives(after).Count}");
