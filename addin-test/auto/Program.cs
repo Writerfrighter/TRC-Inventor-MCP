@@ -254,7 +254,7 @@ static class Program
             finally { app.SilentOperation = false; }
             return 0;
         }
-        if (args[0] == "refs")   // AutoTest refs <list.txt>: open each file silently, print the references Inventor can't find
+        if (args[0] == "refs")   // AutoTest refs <list.txt> [root]: open each file silently, print the references Inventor can't find
         {
             int bad = 0;
             foreach (var f in System.IO.File.ReadAllLines(args[1]).Where(x => x.Trim() != ""))
@@ -268,7 +268,10 @@ static class Program
                     // its own references and every loaded sub-document's
                     var fds = new[] { doc }.Concat(doc.AllReferencedDocuments.Cast<Document>())
                         .SelectMany(d => d.File.ReferencedFileDescriptors.Cast<FileDescriptor>()).ToList();
-                    var missing = fds.Where(fd => fd.ReferenceMissing).Select(fd => fd.FullFileName).Distinct().ToList();
+                    // a library file resolved to a copy outside the library (by name, after a rename) counts too
+                    string root = args.Length > 2 ? args[2] : null;
+                    var missing = fds.Where(fd => fd.ReferenceMissing || root != null && !fd.FullFileName.StartsWith(root, StringComparison.OrdinalIgnoreCase))
+                        .Select(fd => (fd.ReferenceMissing ? "" : "WRONG ") + fd.FullFileName).Distinct().ToList();
                     Console.WriteLine($"{(missing.Count == 0 ? "ok     " : "MISSING")} {f} ({fds.Count} refs)");
                     foreach (var m in missing) Console.WriteLine("        -> " + m);
                     if (missing.Count > 0) bad++;

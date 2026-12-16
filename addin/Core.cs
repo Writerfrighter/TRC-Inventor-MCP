@@ -428,7 +428,10 @@ namespace ShaperAddIn
             foreach (Document doc in App.Documents)
                 if (string.Equals(doc.FullFileName, path, StringComparison.OrdinalIgnoreCase))
                     return _open[path] = doc;
-            return _open[path] = App.Documents.Open(path, false);
+            bool silent = App.SilentOperation;
+            App.SilentOperation = true;   // a library part with a broken reference would otherwise stop Shaper behind a modal message
+            try { return _open[path] = App.Documents.Open(path, false); }
+            finally { App.SilentOperation = silent; }
         }
 
         // A part's or assembly's bounding box (library pulleys can be assemblies: pulley + set screws).
