@@ -880,8 +880,22 @@ namespace ShaperAddIn
             return lines;
         }
 
-        // A belt or gear pair found in the layout sketch. Both parts go on the same plate's inside face.
+        // A drive line plans inside its own context: if one of its parts must move along a shaft to clear
+        // another drive, all of them move. Its insert plans the whole drive again first, so a part placed later
+        // can't leave an earlier one already inserted at the old place.
         internal CardLine DriveLine(Drive d)
+        {
+            var l = DriveLineCore(d);
+            if (l == null) return null;
+            var preview = l.Preview;
+            var commit = l.Commit;
+            if (preview != null) l.Preview = () => { _core.BeginDrive(l); try { return preview(); } finally { _core.EndDrive(); } };
+            if (commit != null) l.Commit = () => { _core.BeginDrive(l); try { preview?.Invoke(); return commit(); } finally { _core.EndDrive(); } };
+            return l;
+        }
+
+        // A belt or gear pair found in the layout sketch. Both parts go on the same plate's inside face.
+        CardLine DriveLineCore(Drive d)
         {
             int plate = d.A.Plate > 0 ? d.A.Plate : d.A.S.Plates()[0][0].Plate;
             Edge eA = _core.DriveRim(d.A, plate), eB = _core.DriveRim(d.B, plate);

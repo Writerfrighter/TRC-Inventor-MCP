@@ -260,6 +260,7 @@ namespace ShaperAddIn
                 if (data != null && string.Equals(data.root, Root, StringComparison.OrdinalIgnoreCase))
                     cached = data.parts;
                 if (data?.version != IndexVersion) rebuild = true;  // older index: re-scan once, keeping measurements
+                if (cached != null && cached.Any(p => !File.Exists(Path.Combine(Root, p.path)))) rebuild = true;   // a pull moved or deleted parts
             }
             catch (Exception) { }
             if (cached != null && !rebuild) { Parts = cached; return; }

@@ -434,18 +434,75 @@ namespace ShaperAddIn
         {
             var outward = Mul(h.Dir, -1);
             double lift = double.IsNaN(midAt) ? 0 : midAt - g.MidCm;
-            if (lift >= 0.03)   // else the sketch is within the part: back on the face, as without one
+            if (lift < 0.03) lift = 0;   // the sketch is within the part: back on the face, as without one
+            MoveTo(g, h, lift + (_drive?.Shift ?? 0));
+            string key = PointKey(h.Center) + "|" + midAt.ToString("F3", CultureInfo.InvariantCulture) + "|" + _drive?.Id;
+            Register(key, g, h);
+            if (_drive == null) return g;
+            // Another drive's pulley or gear already where this one goes (both sketched on the plate face, say):
+            // this whole drive moves out along its shafts past it, every part together, so a belt or mesh stays in plane.
+            _drive.Members[key] = (g, h);
+            for (int pass = 0; pass < 6; pass++)
             {
-                var t = _tg.CreateMatrix();
-                t.SetTranslation(Vec(Mul(outward, lift)));
-                g.M.TransformBy(t);
-                g.Twin?.TransformBy(t);
-                g.Lift = lift;
+                double need = _drive.Members.Max(m => Clearance(m.Value.G, m.Value.H));
+                if (need < 1e-4) break;
+                _drive.Shift += need;
+                foreach (var m in _drive.Members) { MoveTo(m.Value.G, m.Value.H, m.Value.G.Lift + need); Register(m.Key, m.Value.G, m.Value.H); }
+                Log.Write($"drive moved {need * 10:0.0} mm out along its shaft to clear another drive's part");
             }
-            OnShaft[PointKey(h.Center) + "|" + midAt.ToString("F3", CultureInfo.InvariantCulture)] =
-                (Add(h.Center, Mul(outward, g.Lift)), outward, 2 * g.MidCm, false);   // a REV pair: MidCm already spans both ends
             return g;
         }
+
+        // Out from the plate face to `lift` (cm): the part (and a REV pair's other end) slides along its axis.
+        void MoveTo(Placed g, HoleInfo h, double lift)
+        {
+            double d = lift - g.Lift;
+            if (Math.Abs(d) < 1e-9) return;
+            var t = _tg.CreateMatrix();
+            t.SetTranslation(Vec(Mul(h.Dir, -d)));
+            g.M.TransformBy(t);
+            g.Twin?.TransformBy(t);
+            g.Lift = lift;
+        }
+
+        void Register(string key, Placed g, HoleInfo h) =>
+            OnShaft[key] = (Add(h.Center, Mul(h.Dir, -g.Lift)), Mul(h.Dir, -1), 2 * g.MidCm, false);   // a REV pair: MidCm already spans both ends
+
+        // How far (cm) this part must move out to clear other drives' parts on its shaft; 0 when clear.
+        double Clearance(Placed g, HoleInfo h)
+        {
+            var outward = Mul(h.Dir, -1);
+            double lo = g.Lift, hi = g.Lift + 2 * g.MidCm, need = 0;
+            foreach (var (k, p) in OnShaft)
+            {
+                if (p.Bearing || k.EndsWith("|" + _drive.Id)) continue;
+                var off = Sub(p.Back, h.Center);
+                if (Len(Sub(off, Mul(outward, Dot(off, outward)))) > 0.05 || Math.Abs(Dot(p.Dir, outward)) < 0.999) continue;   // another shaft
+                double a = Dot(off, outward), b = a + p.Len * Math.Sign(Dot(p.Dir, outward));
+                (a, b) = (Math.Min(a, b), Math.Max(a, b));
+                if (a < hi - 1e-3 && b > lo + 1e-3) need = Math.Max(need, b - lo);
+            }
+            return need;
+        }
+
+        // One drive's planning: its parts, and how far they've all moved out to clear other drives.
+        sealed class DriveCtx
+        {
+            public string Id;
+            public double Shift;
+            public Dictionary<string, (Placed G, HoleInfo H)> Members = new();
+        }
+        DriveCtx _drive;
+
+        // A drive line plans between these: its old places on the shafts are forgotten (it's re-planning).
+        public void BeginDrive(object line)
+        {
+            string id = System.Runtime.CompilerServices.RuntimeHelpers.GetHashCode(line).ToString(CultureInfo.InvariantCulture);
+            foreach (var k in OnShaft.Keys.Where(k => k.EndsWith("|" + id)).ToList()) OnShaft.Remove(k);
+            _drive = new DriveCtx { Id = id };
+        }
+
+        public void EndDrive() => _drive = null;
 
         // Where a pulley sits on a rim: its back against the plate face, axis out of the hole.
         Placed PlacePulley(string libPath, BeltPlan p, int teeth, HoleInfo h, Bore bore = null)

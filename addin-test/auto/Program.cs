@@ -175,6 +175,110 @@ static class Program
         var clsid = Type.GetTypeFromProgID("Inventor.Application").GUID;
         GetActiveObject(ref clsid, IntPtr.Zero, out var o);
         var app = (Inventor.Application)o;
+        if (args[0] == "replace")   // AutoTest replace <assembly> <old file name> <new path>: Replace every occurrence of it, report constraint health, save only if all healthy
+        {
+            app.SilentOperation = true;
+            try
+            {
+                var doc = (AssemblyDocument)app.Documents.Open(args[1], false);
+                int n = 0;
+                foreach (ComponentOccurrence oc in doc.ComponentDefinition.Occurrences.AllLeafOccurrences)
+                    if (string.Equals(System.IO.Path.GetFileName(oc.ReferencedDocumentDescriptor.FullDocumentName), args[2], StringComparison.OrdinalIgnoreCase))
+                    { oc.Replace(args[3], false); n++; }
+                doc.Update2(true);
+                int bad = doc.ComponentDefinition.Constraints.Cast<AssemblyConstraint>().Count(c => c.HealthStatus != HealthStatusEnum.kUpToDateHealth && c.HealthStatus != HealthStatusEnum.kSuppressedHealth);
+                Console.WriteLine($"replaced {n}; constraints {doc.ComponentDefinition.Constraints.Count}, unhealthy {bad}");
+                if (n > 0 && bad == 0) { doc.Save2(true); Console.WriteLine("saved"); } else Console.WriteLine("not saved");
+                doc.Close(true);
+            }
+            finally { app.SilentOperation = false; }
+            return 0;
+        }
+        if (args[0] == "movedir")   // AutoTest movedir <list.txt> <CADLibrary root> <old rel path> <new rel path>: references into a moved folder (or file) go to the new place
+        {
+            string libRoot = args[2], oldRel = args[3].TrimEnd('\\'), newRel = args[4].TrimEnd('\\');
+            int total = 0;
+            foreach (var f in System.IO.File.ReadAllLines(args[1]).Where(x => x.Trim() != ""))
+            {
+                app.SilentOperation = true;
+                try
+                {
+                    var doc = app.Documents.Open(f, false);
+                    int swaps = 0;
+                    foreach (var d in new[] { doc }.Concat(doc.AllReferencedDocuments.Cast<Document>()))
+                        foreach (FileDescriptor fd in d.File.ReferencedFileDescriptors)
+                        {
+                            string p = fd.FullFileName;
+                            int k = p.IndexOf("\\CADLibrary\\", StringComparison.OrdinalIgnoreCase);
+                            if (k < 0) continue;
+                            string rel = p.Substring(k + 12);
+                            bool hit = string.Equals(rel, oldRel, StringComparison.OrdinalIgnoreCase) || rel.StartsWith(oldRel + "\\", StringComparison.OrdinalIgnoreCase);
+                            if (!hit) continue;
+                            string np = System.IO.Path.Combine(libRoot, newRel + rel.Substring(oldRel.Length));
+                            if (!System.IO.File.Exists(np)) { Console.WriteLine("  NO FILE " + np); continue; }
+                            fd.ReplaceReference(np);
+                            swaps++;
+                        }
+                    if (swaps > 0) doc.Save2(true);
+                    Console.WriteLine($"{swaps,3} swapped in {f}");
+                    total += swaps;
+                    doc.Close(true);
+                }
+                catch (Exception e) { Console.WriteLine($"ERROR {f}: {e.Message}"); }
+                finally { app.SilentOperation = false; }
+            }
+            Console.WriteLine($"total {total}");
+            return 0;
+        }
+        if (args[0] == "repoint")   // AutoTest repoint <file> <old name> <new path> [<old name> <new path>...]: swap references, save
+        {
+            var f = args[1];
+            app.SilentOperation = true;
+            try
+            {
+                var doc = app.Documents.Open(f, false);
+                int swapped = 0;
+                foreach (var d in new[] { doc }.Concat(doc.AllReferencedDocuments.Cast<Document>()))
+                    foreach (FileDescriptor fd in d.File.ReferencedFileDescriptors)
+                        for (int i = 2; i + 1 < args.Length; i += 2)
+                            if (string.Equals(System.IO.Path.GetFileName(fd.FullFileName), args[i], StringComparison.OrdinalIgnoreCase))
+                            {
+                                Console.WriteLine($"  {d.DisplayName}: {fd.FullFileName} -> {args[i + 1]}");
+                                fd.ReplaceReference(args[i + 1]);
+                                swapped++;
+                            }
+                if (swapped > 0) doc.Save2(true);   // true: save the changed sub-documents too
+                Console.WriteLine($"repointed {swapped} in {f}");
+                doc.Close(true);
+            }
+            finally { app.SilentOperation = false; }
+            return 0;
+        }
+        if (args[0] == "refs")   // AutoTest refs <list.txt>: open each file silently, print the references Inventor can't find
+        {
+            int bad = 0;
+            foreach (var f in System.IO.File.ReadAllLines(args[1]).Where(x => x.Trim() != ""))
+            {
+                bool wasOpen = app.Documents.Cast<Document>().Any(d => string.Equals(d.FullFileName, f, StringComparison.OrdinalIgnoreCase));
+                app.SilentOperation = true;
+                Document doc = null;
+                try
+                {
+                    doc = app.Documents.Open(f, false);
+                    // its own references and every loaded sub-document's
+                    var fds = new[] { doc }.Concat(doc.AllReferencedDocuments.Cast<Document>())
+                        .SelectMany(d => d.File.ReferencedFileDescriptors.Cast<FileDescriptor>()).ToList();
+                    var missing = fds.Where(fd => fd.ReferenceMissing).Select(fd => fd.FullFileName).Distinct().ToList();
+                    Console.WriteLine($"{(missing.Count == 0 ? "ok     " : "MISSING")} {f} ({fds.Count} refs)");
+                    foreach (var m in missing) Console.WriteLine("        -> " + m);
+                    if (missing.Count > 0) bad++;
+                }
+                catch (Exception e) { Console.WriteLine($"ERROR   {f}: {e.Message}"); bad++; }
+                finally { app.SilentOperation = false; if (!wasOpen) try { doc?.Close(true); } catch (Exception) { } }
+            }
+            Console.WriteLine($"files with missing references: {bad}");
+            return 0;
+        }
         if (args[0] == "report")   // AutoTest report <assembly>: the installed add-in's in-process plan for it
         {
             Console.WriteLine($"Inventor pid {GetPid(app)}, visible {app.Visible}");
