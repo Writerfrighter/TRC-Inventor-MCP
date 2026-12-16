@@ -463,6 +463,7 @@ static class Program
                     + (d.Circles != null ? $", belt {d.LengthMm:0.#} mm" : ""));
                 var l = cards.DriveLine(d);
                 Console.WriteLine("   clash: " + (cards.DriveClash(d, all, stacks) ?? "none"));
+                Console.WriteLine("   ratio: " + (Cards.RatioNote(d, Cards.Speeds(drives)) ?? "none"));
                 Console.WriteLine($"   [{l.Kind}] {l.Title} | {l.Note} | {string.Join(", ", l.Pills.Select(p => p.Label + "=" + p.Value))}" + (l.Error != null ? " | ERROR " + l.Error : ""));
                 lines.Add((d.A.S, l));
             }

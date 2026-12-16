@@ -2,6 +2,7 @@
 
 using System;
 using System.Collections.Generic;
+using System.Globalization;
 using System.Linq;
 using System.Text.RegularExpressions;
 
@@ -97,6 +98,28 @@ namespace ShaperAddIn
 
     public static class Calc
     {
+        // Free speed (rpm) of a motor from its name; geared motors by the ratio in their name. Null when unknown.
+        static readonly (string Pattern, double Rpm)[] Motors =
+        {
+            (@"neo ?550|rev-21-1651", 11000), (@"vortex|rev-21-1652", 6784), (@"\bneo\b|rev-21-1650", 5676),
+            (@"kraken ?x44", 7530), (@"kraken", 6000), (@"falcon", 6380), (@"mini ?cim", 5840), (@"\bcim\b", 5330),
+            (@"775 ?pro", 18730), (@"core hex|rev-41-1300", 125),
+            (@"yellow jacket|\b52\d\d-\d{4}|hd hex|rev-41-1600", 6000),   // bare; their gearboxes divide below
+        };
+
+        public static double? FreeRpm(string motor)
+        {
+            if (string.IsNullOrEmpty(motor)) return null;
+            if (Regex.Match(motor, @"(\d+)\s*rpm", RegexOptions.IgnoreCase) is { Success: true } r) return double.Parse(r.Groups[1].Value, CultureInfo.InvariantCulture);
+            foreach (var (pat, rpm) in Motors)
+                if (Regex.IsMatch(motor, pat, RegexOptions.IgnoreCase))
+                {
+                    var g = Regex.Match(motor, @"(\d+(?:\.\d+)?)\s*:\s*1\b");
+                    return pat.StartsWith("yellow") && g.Success ? rpm / double.Parse(g.Groups[1].Value, CultureInfo.InvariantCulture) : rpm;
+                }
+            return null;
+        }
+
         // Belt type and tooth count from a pulley's name: "GT2 3mm 36T", "36t ... (GT2 3mm",
         // "5mm HTD Pitch ... (24 Tooth)", "12 Tooth GT2 3mm Pitch Pulley". Null when either is missing.
         static readonly Regex PulleyType = new(@"(GT2|HTD)[\s_-]*(\d)\s*mm|(\d)\s*mm[\s_-]*(GT2|HTD)", RegexOptions.IgnoreCase);

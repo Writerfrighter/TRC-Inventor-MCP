@@ -12,6 +12,8 @@ Console.WriteLine($"scan {sw.Elapsed.TotalSeconds:0.0}s, {lib.Parts.Count} parts
 string T(string rel) => lib.Parts.First(p => p.path.EndsWith(rel, StringComparison.OrdinalIgnoreCase)).Title;
 bool Hidden(string rel) => lib.Parts.First(p => p.path.EndsWith(rel, StringComparison.OrdinalIgnoreCase)).component;
 void Check(bool ok, string what) { Console.WriteLine((ok ? "ok   " : "FAIL ") + what); }
+Check(Calc.FreeRpm("NEO Brushless Motor V1.1") == 5676 && Calc.FreeRpm("NEO 550") == 11000 && Calc.FreeRpm("REV-21-1652 NEO Vortex") == 6784, "free rpm of NEO, NEO 550, Vortex");
+Check(Calc.FreeRpm("Yellow Jacket Planetary Motor, 19.2:1") == 6000 / 19.2 && Calc.FreeRpm("5203 Series, 312 RPM") == 312 && Calc.FreeRpm("Bracket") == null, "free rpm of goBILDA motors; none for a bracket");
 Check(T(@"1611-0514-0006.ipt") == "Flanged Ball Bearing, 6 mm ID x 14 mm OD, 5 mm thick", T(@"1611-0514-0006.ipt"));
 Check(T(@"2800-0004-0010.ipt") == "M4 Socket Head Screw, 10 mm", T(@"2800-0004-0010.ipt"));
 Check(T(@"2106-4008-0400.ipt") == "8 mm REX Shaft, 40 mm", T(@"2106-4008-0400.ipt"));

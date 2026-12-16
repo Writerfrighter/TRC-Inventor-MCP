@@ -781,11 +781,13 @@ namespace ShaperAddIn
                         l.Pills.Insert(0, use);
                         lines.Add(l);
                     }
+            var speeds = Speeds(drives);
             foreach (var d in drives)
             {
                 var l = Safe(() => DriveLine(d));
                 if (l == null) { skipped++; continue; }
                 if (l.Error != null) Log.Write($"auto: drive {l.Title}: {l.Error}");
+                if (RatioNote(d, speeds) is string rn) l.Note = rn + " · " + l.Note;
                 if (DriveClash(d, allStacks, stacks) is string clash) { l.Note = "⚠ " + clash + " · " + l.Note; Log.Write($"auto: drive {l.Title}: {clash}"); }
                 var use = new Pill { Label = "Use", Options = { "Yes", "No" } };
                 var inner = l.Changed;
@@ -809,6 +811,50 @@ namespace ShaperAddIn
         }
 
         internal string LastTimes = "";
+
+        static List<PitchCircle> Circles(Drive d) => d.Circles ?? new List<PitchCircle> { d.A, d.B };
+        static List<int> Teeth(Drive d) => d.Circles != null ? d.Teeth : new List<int> { d.ZA, d.ZB };
+
+        // Free speed along the train: each motor shaft's free rpm, carried through belts and gears
+        // (sketch teeth) to every shaft they share.
+        internal static Dictionary<Stack, (double Rpm, string Motor)> Speeds(List<Drive> drives)
+        {
+            var v = new Dictionary<Stack, (double Rpm, string Motor)>();
+            foreach (var c in drives.SelectMany(Circles))
+                if (Calc.FreeRpm(c.S.Motor) is double r) v[c.S] = (r, c.S.Motor);
+            for (bool more = true; more;)
+            {
+                more = false;
+                foreach (var d in drives)
+                {
+                    var cs = Circles(d); var z = Teeth(d);
+                    if (z == null || z.Count != cs.Count || z.Any(t => t <= 0)) continue;
+                    int i = cs.FindIndex(c => v.ContainsKey(c.S));
+                    if (i < 0) continue;
+                    var (rpm, m) = v[cs[i].S];
+                    for (int j = 0; j < cs.Count; j++)
+                        if (!v.ContainsKey(cs[j].S)) { v[cs[j].S] = (rpm * z[i] / z[j], m); more = true; }
+                }
+            }
+            return v;
+        }
+
+        // "2:1 · 4:1 from NEO, 1419 rpm free": this stage, and the total from the motor when one drives it.
+        internal static string RatioNote(Drive d, Dictionary<Stack, (double Rpm, string Motor)> v)
+        {
+            var cs = Circles(d); var z = Teeth(d);
+            if (z == null || z.Count != cs.Count || z.Any(t => t <= 0)) return null;
+            int i = Math.Max(0, cs.FindIndex(c => v.ContainsKey(c.S)));   // the driving side, when a motor reaches it
+            var outs = Enumerable.Range(0, cs.Count).Where(j => j != i).ToList();
+            string note = string.Join(", ", outs.Select(j => $"{(double)z[j] / z[i]:0.##}:1"));
+            if (v.TryGetValue(cs[i].S, out var src))
+            {
+                string motor = src.Motor.Length > 24 ? src.Motor[..24].TrimEnd() + "…" : src.Motor;
+                var free = Calc.FreeRpm(src.Motor).Value;
+                note += $" · {string.Join(", ", outs.Select(j => { double rpm = src.Rpm * z[i] / z[j]; return $"{free / rpm:0.##}:1, {rpm:0} rpm"; }))} free from {motor}";
+            }
+            return note;
+        }
 
         // For checking from outside Inventor (Automation): the auto plan and each line's preview, no UI.
         public string AutoReport()

@@ -158,7 +158,7 @@ namespace ShaperAddIn
         {
             var far = Hole(m.Center).FarEdge;
             TryCircle(far, out var fc, out _, out _);
-            var s = new Stack { P = m.C, N = Canonical(m.Out), ShaftBore = MotorShaftBore(m) };
+            var s = new Stack { P = m.C, N = Canonical(m.Out), ShaftBore = MotorShaftBore(m), Motor = (MotorsFor(m).FirstOrDefault() as MotorFit)?.Motor.Title };
             double t0 = s.T(m.C), t1 = s.T(fc);
             s.Holes.Add(new StackHole { Plate = -1, PlateName = m.PlateName, R = m.CenterR, Low = m.Center, High = far, TLow = Math.Min(t0, t1), THigh = Math.Max(t0, t1) });
             return s;
