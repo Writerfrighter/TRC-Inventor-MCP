@@ -12,8 +12,8 @@ Works while Inventor is running: the loaded DLL is renamed out of the way, not o
 Signing: Windows Smart App Control blocks unsigned DLLs it hasn't seen, so ShaperAddIn.dll is
 signed with Azure Artifact Signing before it is installed. Needs the `sign` tool
 (dotnet tool install --global sign --prerelease), `az login` as someone with the
-"Artifact Signing Certificate Profile Signer" role on the account below. Without Smart App
-Control (most PCs), --no-sign installs an unsigned build.
+"Artifact Signing Certificate Profile Signer" role on the account below. Signing is skipped on PCs
+without Smart App Control (most PCs); --zip always signs, since teammates' PCs may have it.
 """
 
 from __future__ import annotations
@@ -45,17 +45,46 @@ def sign(path):
                     "-v", "warning"], check=True)
 
 
+# Double-clicked by a teammate after unzipping Shaper.zip anywhere.
+INSTALL_CMD = r"""@echo off
+tasklist /fi "imagename eq Inventor.exe" | find /i "Inventor.exe" >nul && (
+  echo Close Inventor first, then run this again.
+  pause
+  exit /b 1
+)
+set "DEST=%APPDATA%\Autodesk\ApplicationPlugins\Shaper"
+xcopy "%~dp0Shaper" "%DEST%\" /e /y /i /q >nul || (echo Copy failed. & pause & exit /b 1)
+powershell -NoProfile -Command "Get-ChildItem -LiteralPath $env:DEST -Recurse | Unblock-File"
+echo Shaper installed. Start Inventor: the Shaper tab is in assemblies.
+pause
+"""
+
+
+def inventor_dir():
+    found = sorted(glob.glob(r"C:\Program Files\Autodesk\Inventor 20[0-9][0-9]"))
+    return found[-1] if found else r"C:\Program Files\Autodesk\Inventor 2027"
+
+
+def smart_app_control_on():
+    try:
+        import winreg
+        with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, r"SYSTEM\CurrentControlSet\Control\CI\Policy") as k:
+            return winreg.QueryValueEx(k, "VerifiedAndReputablePolicyState")[0] != 0   # 1 on, 2 evaluation
+    except OSError:
+        return False
+
+
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("--inventor", default=r"C:\Program Files\Autodesk\Inventor 2027")
-    ap.add_argument("--no-sign", action="store_true", help="install unsigned (PCs without Smart App Control)")
+    ap.add_argument("--inventor", default=inventor_dir(), help="Inventor install folder (default: newest found)")
+    ap.add_argument("--no-sign", action="store_true", help="install unsigned (default when this PC has no Smart App Control)")
     ap.add_argument("--zip", action="store_true", help="write dist/Shaper.zip for teammates instead of installing")
     args = ap.parse_args()
 
     out = os.path.join(REPO, "addin", "bin", "out")
     subprocess.run(["dotnet", "build", os.path.join(REPO, "addin", "ShaperAddIn.csproj"), "-c", "Release",
                     "-o", out, f"-p:InventorDir={args.inventor}"], check=True)
-    if not args.no_sign:
+    if not args.no_sign and (args.zip or smart_app_control_on()):   # a zip goes to PCs that may have it
         sign(os.path.join(out, "ShaperAddIn.dll"))   # before copying: never install a half-signed build
     files = [f for f in os.listdir(out) if f.endswith(".dll") and not f.startswith("Autodesk.")]
     ship = files + ["ShaperAddIn.deps.json", "Shaper.addin", "ShaperAddIn.pdb"]   # pdb: line numbers in addin.log
@@ -66,7 +95,8 @@ def main():
         with zipfile.ZipFile(path, "w", zipfile.ZIP_DEFLATED) as z:
             for name in ship:
                 z.write(os.path.join(out, name), "Shaper/" + name)
-        print(f"Wrote {path}. Teammates: extract into %APPDATA%\\Autodesk\\ApplicationPlugins, restart Inventor.")
+            z.writestr("Install Shaper.cmd", INSTALL_CMD.replace("\n", "\r\n"))
+        print(f"Wrote {path}. Teammates: unzip anywhere, close Inventor, double-click Install Shaper.cmd.")
         return
 
     dest = os.path.join(os.environ["APPDATA"], "Autodesk", "ApplicationPlugins", "Shaper")
