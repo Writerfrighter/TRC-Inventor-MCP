@@ -108,6 +108,7 @@ You can also turn individual tools off in your client: in Claude Code with a per
 | Assemblies | `get_assembly_tree`, `get_bill_of_materials`, `place_component`, `transform_component`, `set_component_state` (visible / suppressed / grounded), `delete_component`, `replace_component`, `list_constraints`, `add_origin_constraint`, `add_joint`, `find_geometry`, `edit_constraint` (constraints and joints), `add_face_constraint`, `check_interference`, `measure` |
 | Lightening pockets | `plan_lightening_pockets` (preview image + mass estimate; changes nothing), `apply_lightening_pockets`, `remove_lightening_pockets` |
 | Export & drawings | `export_document` (.stp, .igs, .sat, .stl, .obj, .pdf, .dwg, .dxf, .png), `export_parts` (every part in an assembly, or sheet-metal flat patterns to DXF), `create_drawing` |
+| Build docs | `render_part_thumbnails`, `find_subassemblies`, `render_parts_panel`, `render_exploded_view`, `render_group_explode` (drawn in a hidden scratch assembly; your files are never touched). Images go to `Documents\InventorMCP\<assembly>\` |
 | Long calls | `job_result`: collects the result of any call that answered `still_running` |
 | Escape hatch | `run_inventor_script`: only when code execution is on (see [Settings](#settings)) |
 | Autodesk official (2027.2+) | iLogic rules and event triggers, Model States / iPart / iAssembly tables, representations, `edit_parameter`, `edit_properties`, `export_document_as_pdf`, `export_document_as_image`, `set_view`, `get_project_info`, `find_materials`, … (see below) |

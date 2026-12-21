@@ -1515,6 +1515,92 @@ def export_document(app, path: str, document: Optional[str] = None):
 
 
 # ---------------------------------------------------------------------------
+# build docs: thumbnails, subassemblies, exploded views, parts panels
+# (all drawing happens in a hidden scratch assembly closed unsaved)
+# ---------------------------------------------------------------------------
+def _docs_out(ad: Any, asm_doc: Any, name: str, suffix: str) -> str:
+    return os.path.join(ad.default_out_dir(asm_doc), f"{ad.slug(name)}{suffix}.png")
+
+
+@inventor_tool
+def render_part_thumbnails(app, document: Optional[str] = None, size_px: int = 400):
+    """One clean thumbnail per parts-only BOM row of an assembly, plus the row data (item, quantity, part number, description, vendor, material, file, image path). Rendered in a hidden scratch assembly; the user's documents are not touched. Images go to Documents\\InventorMCP\\<assembly>\\thumbnails."""
+    from . import assembly_docs as ad
+
+    doc = require(find_document(app, document), K_ASSEMBLY)
+    return ad.part_thumbnails(app, doc, size=size_px)
+
+
+@inventor_tool(retry=True)
+def find_subassemblies(app, document: Optional[str] = None, resolution: float = 1.0, min_parts: int = 3):
+    """Suggest bench-buildable groups from the assembly's constraint/joint graph. Returns groups (name, occurrences, pieces), final_assembly parts (shafts, belts and anything joining groups), existing_subassemblies and unresolved references. resolution < 1 gives fewer, bigger groups; > 1 more, smaller ones. Read-only."""
+    from . import assembly_docs as ad
+
+    doc = require(find_document(app, document), K_ASSEMBLY)
+    return ad.find_groups(app, doc, resolution=resolution, min_parts=min_parts)
+
+
+@inventor_tool
+def render_parts_panel(
+    app,
+    occurrences: list[str],
+    name: str,
+    labels: Optional[dict[str, str]] = None,
+    title: str = "You need",
+    columns: int = 6,
+    document: Optional[str] = None,
+):
+    """LEGO-style "You need" panel for a group: a picture, count and short label for every distinct part in `occurrences` (top-level occurrence names). labels maps file name or occurrence name to a label; use '\\n' for a second line. Fasteners are labelled automatically. Saved as Documents\\InventorMCP\\<assembly>\\<name>_parts.png."""
+    from . import assembly_docs as ad
+
+    doc = require(find_document(app, document), K_ASSEMBLY)
+    return ad.parts_panel(app, doc, occurrences, _docs_out(ad, doc, name, "_parts"),
+                          labels=labels, title=title, columns=columns)
+
+
+@inventor_tool
+def render_exploded_view(
+    app,
+    occurrences: list[str],
+    name: str,
+    axis: Literal["auto", "x", "y", "z"] = "auto",
+    gap_mm: float = 20.0,
+    also_assembled: bool = True,
+    guide_lines: bool = True,
+    orientation: str = "iso_top_right",
+    document: Optional[str] = None,
+):
+    """Exploded view of a group with orange guide lines, plus (also_assembled) the same parts assembled. Rendered in a hidden scratch assembly; nothing in the user's documents moves. If the explode axis looks wrong, retry with axis='x'|'y'|'z'; if crowded, raise gap_mm. orientation: iso_top_right, iso_top_left, front, top, right, ... Saved as Documents\\InventorMCP\\<assembly>\\<name>_exploded.png and _assembled.png."""
+    from . import assembly_docs as ad
+
+    doc = require(find_document(app, document), K_ASSEMBLY)
+    return ad.exploded_view(
+        app, doc, occurrences, _docs_out(ad, doc, name, "_exploded"),
+        axis=axis, gap_mm=gap_mm, trails=guide_lines,
+        assembled_path=_docs_out(ad, doc, name, "_assembled") if also_assembled else None,
+        orientation=orientation,
+    )
+
+
+@inventor_tool
+def render_group_explode(
+    app,
+    groups: list[dict[str, Any]],
+    name: str = "final_assembly",
+    spread: float = 1.0,
+    guide_lines: bool = True,
+    orientation: str = "iso_top_right",
+    document: Optional[str] = None,
+):
+    """Whole assembly with each group pulled out as one block, for the final-assembly step. groups: [{"occurrences": [...], "offset_mm": [x, y, z] (optional)}]. Parts not in any group stay in place, so leave final-assembly parts out of groups. Raise spread or set offset_mm if blocks overlap. Saved as Documents\\InventorMCP\\<assembly>\\<name>_groups.png."""
+    from . import assembly_docs as ad
+
+    doc = require(find_document(app, document), K_ASSEMBLY)
+    return ad.group_exploded_view(app, doc, groups, _docs_out(ad, doc, name, "_groups"),
+                                  spread=spread, trails=guide_lines, orientation=orientation)
+
+
+# ---------------------------------------------------------------------------
 # structured modeling tools (modeling.py): what scripts used to do, without code
 # ---------------------------------------------------------------------------
 PlaneRef = Union[str, dict[str, Any]]

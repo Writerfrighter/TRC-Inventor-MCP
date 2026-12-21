@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+- Build docs: `render_part_thumbnails`, `find_subassemblies`, `render_parts_panel`, `render_exploded_view` and `render_group_explode` make the pictures for an illustrated BOM and a step-by-step assembly guide. They draw in a hidden scratch assembly that's closed unsaved.
+- An `inventor-build-docs` skill ships in the Claude and ChatGPT plugins and covers the whole workflow.
+
 ## 0.4.1 (2026-11-30)
 
 - Feature tools no longer leave sketches shared. Inventor marks some sketches shared when a feature consumes them (loft sections especially), which made them show in every feature using them; `extrude`, `revolve`, `loft` and `sweep` now restore each sketch's previous shared state. Sketches you shared yourself stay shared.
