@@ -59,6 +59,7 @@ def keep_results_late_bound() -> None:
 
 keep_results_late_bound()
 
+
 # Inventor is busy (modal dialog, recompute) -> these come back; retrying usually works.
 _RETRYABLE = {
     -2147418111,  # RPC_E_CALL_REJECTED
@@ -94,7 +95,8 @@ class InventorBridge:
             try:
                 _ = self._app.Caption  # cheap liveness probe
                 return self._app
-            except pythoncom.com_error:
+            # pywin32's late binding reports a dead server (Inventor restarted) as AttributeError
+            except (pythoncom.com_error, AttributeError):
                 self._app = None
         try:
             raw = pythoncom.GetActiveObject("Inventor.Application")

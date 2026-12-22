@@ -55,6 +55,8 @@ DUPLICATES = {
     "get_document_selections",
     "get_document_parameters",
     "create_user_parameter",
+    "edit_parameter",
+    "update_document",
 }
 # Tools that run or store arbitrary code; exposed only with INVENTOR_MCP_ENABLE_SCRIPTING=1,
 # like run_inventor_script. iLogic rules are VB.NET, and event triggers save code into the

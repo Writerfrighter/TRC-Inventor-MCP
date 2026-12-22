@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.5.0 (2026-12-01)
+
+- `inventor_status` answers straight away while an earlier call is still running, instead of queueing behind it and timing out. It lists the running jobs and how long they've run, and says how to recover: close the dialog Inventor is waiting on, or end a frozen Inventor in Task Manager, after which the next call reconnects without restarting the server.
+- Tools carry MCP annotations (read-only, destructive, idempotent), so clients can let inspection tools run without asking and keep approval prompts for the ones that delete, overwrite or discard (`delete_component`, `replace_component`, `close_document`, `save_document`, pocket apply/remove, `run_inventor_script`).
+- Removed `sketch_and_extrude`. Use `create_sketch`, `constrain_sketch` and `extrude`, which cover the same shapes with design-intent dimensions.
+- Autodesk's `edit_parameter` and `update_document` are hidden like the other duplicates; `set_parameters` and `rebuild_document` do the same in mm.
+- Unit tests for the lightening-pocket planner (edge and hole margins, web width, minimum size, symmetry), run in CI along with a check that every manifest carries the same version.
+
 ## 0.4.1 (2026-11-30)
 
 - Feature tools no longer leave sketches shared. Inventor marks some sketches shared when a feature consumes them (loft sections especially), which made them show in every feature using them; `extrude`, `revolve`, `loft` and `sweep` now restore each sketch's previous shared state. Sketches you shared yourself stay shared.

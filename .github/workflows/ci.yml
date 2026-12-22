@@ -13,9 +13,21 @@ jobs:
       - uses: astral-sh/setup-uv@v6
       - name: Install and import
         run: uv run python -c "import inventor_mcp.server; print('import ok')"
+      - name: Unit tests
+        run: uv run --with pytest pytest -q tests
       - name: Manifests are valid JSON
         shell: bash
         run: for f in manifest.json plugin.json mcp.json .claude-plugin/plugin.json .claude-plugin/marketplace.json .agents/plugins/marketplace.json; do python -m json.tool "$f" > /dev/null && echo "ok $f"; done
+      - name: Versions match
+        shell: bash
+        run: |
+          want=$(grep -m1 '^version' pyproject.toml | cut -d'"' -f2)
+          for f in manifest.json plugin.json .claude-plugin/plugin.json; do
+            [ "$(python -c "import json; print(json.load(open('$f'))['version'])")" = "$want" ] || { echo "$f != $want"; exit 1; }
+          done
+          grep -q "__version__ = \"$want\"" src/inventor_mcp/__init__.py || { echo "__init__.py != $want"; exit 1; }
+          grep -q "^## $want " CHANGELOG.md || { echo "CHANGELOG has no $want entry"; exit 1; }
+          echo "all $want"
       - uses: actions/setup-node@v4
         with:
           node-version: 22

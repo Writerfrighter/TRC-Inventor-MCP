@@ -29,11 +29,13 @@ from typing import Any, Literal, Optional, Union
 try:  # MCP Python SDK 2.x
     from mcp.server.mcpserver import Image, MCPServer as _Server
     from mcp.server.mcpserver.exceptions import ToolError
+    from mcp_types import ToolAnnotations
 
     _SDK2 = True
 except ImportError:  # SDK 1.x
     from mcp.server.fastmcp import FastMCP as _Server, Image
     from mcp.server.fastmcp.exceptions import ToolError
+    from mcp.types import ToolAnnotations
 
     _SDK2 = False
 
@@ -58,10 +60,6 @@ DOC_TYPE_NAMES = {
 }
 K_METRIC = 8962  # SystemOfMeasureEnum.kMetricSystemOfMeasure
 
-# PartFeatureOperationEnum
-OPERATIONS = {"join": 20481, "cut": 20482, "intersect": 20483, "new_body": 20485}
-# PartFeatureExtentDirectionEnum
-DIRECTIONS = {"positive": 20993, "negative": 20994, "symmetric": 20995}
 # ViewOrientationTypeEnum
 VIEW_ORIENTATIONS = {
     "home": 10753,
@@ -192,24 +190,50 @@ async def _await_with_budget(fut: "asyncio.Future", tool_name: str, budget: floa
         raise _as_tool_error(exc) from exc
 
 
-def inventor_tool(fn=None, *, retry: bool = False):
+def _busy_status(busy: list) -> dict[str, Any]:
+    """inventor_status while a job holds the COM thread: answer without queueing behind it."""
+    now = time.time()
+    return {
+        "connected": None,
+        "busy": True,
+        "jobs": [
+            {"job_id": jid, "tool": j["tool"], "running_s": round(now - j["started"], 1)}
+            for jid, j in busy
+        ],
+        "message": (
+            "Inventor is still working on an earlier call, so it was not queried. Call "
+            "job_result with the job_id to wait for it. If it has run for minutes, ask the user "
+            "to look for an open dialog in Inventor and close it. If Inventor is frozen, the user "
+            "can end it in Task Manager (unsaved work is lost): the stuck call then fails, and "
+            "the next call reconnects without restarting this server."
+        ),
+    }
+
+
+def inventor_tool(fn=None, *, retry: bool = False, read_only: bool = False, destructive: bool = False):
     """Register ``fn(app, **kwargs)`` as an MCP tool that runs on the COM thread.
 
     retry=True: the tool is read-only or idempotent, so the whole call may be re-run when
     Inventor rejects a call as busy. Leave it False for anything that adds or deletes.
+    read_only / destructive: tool annotations clients use to decide what needs approval.
+    read_only means the model and files are untouched; destructive means it deletes,
+    overwrites or discards something.
     """
     if fn is None:
-        return lambda f: inventor_tool(f, retry=retry)
+        return lambda f: inventor_tool(f, retry=retry, read_only=read_only, destructive=destructive)
     sig = inspect.signature(fn)
     params = list(sig.parameters.values())[1:]  # drop `app`
 
     async def wrapper(**kwargs: Any):
-        busy = [(jid, j["tool"]) for jid, j in JOBS.items() if not j["future"].done()]
-        if busy and fn.__name__ != "inventor_status":
-            jid, tool = busy[0]
+        busy = [(jid, j) for jid, j in JOBS.items() if not j["future"].done()]
+        if busy:
+            if fn.__name__ == "inventor_status":
+                return _busy_status(busy)
+            jid, job = busy[0]
             raise ToolError(
-                f"Inventor is still busy with job {jid} ({tool}); it may be hung. Call "
-                f"job_result('{jid}') or ask the user to check Inventor. No new calls until it finishes."
+                f"Inventor is still busy with job {jid} ({job['tool']}); it may be hung. Call "
+                f"job_result('{jid}') or inventor_status, or ask the user to check Inventor. "
+                "No new calls until it finishes."
             )
         fut = asyncio.ensure_future(bridge.call(fn, _retry_whole=retry, **kwargs))
         return await _await_with_budget(fut, fn.__name__, CALL_BUDGET_S)
@@ -224,12 +248,21 @@ def inventor_tool(fn=None, *, retry: bool = False):
     wrapper.__annotations__ = {
         p.name: p.annotation for p in params if p.annotation is not inspect.Parameter.empty
     }
+    _add_tool(wrapper, fn.__name__, fn.__doc__, ToolAnnotations(
+        readOnlyHint=read_only,
+        destructiveHint=destructive and not read_only,
+        idempotentHint=retry or read_only,
+        openWorldHint=False,
+    ))
+    return fn
+
+
+def _add_tool(fn, name: str, doc: Optional[str], annotations: Any) -> None:
     try:
         # plain JSON text results; no output schemas to keep in sync
-        mcp.add_tool(wrapper, name=fn.__name__, description=fn.__doc__, structured_output=False)
+        mcp.add_tool(fn, name=name, description=doc, annotations=annotations, structured_output=False)
     except TypeError:  # older 1.x without structured_output
-        mcp.add_tool(wrapper, name=fn.__name__, description=fn.__doc__)
-    return fn
+        mcp.add_tool(fn, name=name, description=doc, annotations=annotations)
 
 
 async def job_result(job_id: str, wait_seconds: float = 40.0):
@@ -250,10 +283,8 @@ async def job_result(job_id: str, wait_seconds: float = 40.0):
     return res
 
 
-try:
-    mcp.add_tool(job_result, name="job_result", description=job_result.__doc__, structured_output=False)
-except TypeError:
-    mcp.add_tool(job_result, name="job_result", description=job_result.__doc__)
+_add_tool(job_result, "job_result", job_result.__doc__,
+          ToolAnnotations(readOnlyHint=True, idempotentHint=True, openWorldHint=False))
 
 
 # ---------------------------------------------------------------------------
@@ -509,7 +540,7 @@ def json_value(v: Any) -> Any:
 # ---------------------------------------------------------------------------
 # session & documents
 # ---------------------------------------------------------------------------
-@inventor_tool(retry=True)
+@inventor_tool(retry=True, read_only=True)
 def inventor_status(app):
     """Check the Inventor connection: version, active document, open document count."""
     active = app.ActiveDocument
@@ -531,7 +562,7 @@ def inventor_status(app):
     }
 
 
-@inventor_tool(retry=True)
+@inventor_tool(retry=True, read_only=True)
 def list_documents(app, include_hidden: bool = False):
     """List documents open in Inventor. Hidden ones are parts loaded by open assemblies."""
     coll = app.Documents if include_hidden else app.Documents.VisibleDocuments
@@ -580,7 +611,7 @@ def activate_document(app, document: str):
     return {"active": doc.DisplayName}
 
 
-@inventor_tool(retry=True)
+@inventor_tool(retry=True, destructive=True)
 def save_document(app, document: Optional[str] = None, save_as: Optional[str] = None):
     """Save a document. With save_as, saves under a new path (native formats only; use export_document for STEP/STL/PDF)."""
     doc = find_document(app, document)
@@ -593,7 +624,7 @@ def save_document(app, document: Optional[str] = None, save_as: Optional[str] = 
     return {"saved": doc.FullFileName}
 
 
-@inventor_tool
+@inventor_tool(destructive=True)
 def close_document(
     app, document: Optional[str] = None, save: bool = False, discard_changes: bool = False
 ):
@@ -615,7 +646,7 @@ def close_document(
     return {"closed": name, "saved": save, "discarded_changes": bool(dirty and not save)}
 
 
-@inventor_tool(retry=True)
+@inventor_tool(retry=True, read_only=True)
 def get_document_info(app, document: Optional[str] = None):
     """Summary of a document: type, path, units, counts of features/sketches/parameters or occurrences/constraints, drawing sheets."""
     doc = find_document(app, document)
@@ -718,7 +749,7 @@ def _save_view_image(view: Any, tmpdir: str, width: int, height: int):
                 return Image(data=f.read(), format="bmp")
 
 
-@inventor_tool(retry=True)
+@inventor_tool(retry=True, read_only=True)
 def get_selection(app, document: Optional[str] = None):
     """What the user currently has selected in Inventor (faces, edges, occurrences, features...). Useful for 'this part' / 'that face'. Circular edges report center/radius/axis and planar faces center/normal (assembly mm), usable as near_mm hints for add_joint."""
     doc = find_document(app, document)
@@ -746,7 +777,7 @@ def get_selection(app, document: Optional[str] = None):
 # ---------------------------------------------------------------------------
 # parameters & properties
 # ---------------------------------------------------------------------------
-@inventor_tool(retry=True)
+@inventor_tool(retry=True, read_only=True)
 def list_parameters(
     app,
     document: Optional[str] = None,
@@ -808,7 +839,7 @@ def add_user_parameter(
     return parameter_info(doc, p)
 
 
-@inventor_tool(retry=True)
+@inventor_tool(retry=True, read_only=True)
 def get_iproperties(app, document: Optional[str] = None, include_empty: bool = False):
     """Read iProperties (Part Number, Description, Material, Designer, custom properties...)."""
     doc = find_document(app, document)
@@ -867,7 +898,7 @@ def set_material(app, material: str, document: Optional[str] = None):
 # ---------------------------------------------------------------------------
 # parts: features, physical properties, simple modeling
 # ---------------------------------------------------------------------------
-@inventor_tool(retry=True)
+@inventor_tool(retry=True, read_only=True)
 def list_features(app, document: Optional[str] = None):
     """Feature tree of a part (or assembly features): name, type, suppressed, health."""
     doc = find_document(app, document)
@@ -901,7 +932,7 @@ def set_features_suppressed(app, features: list[str], suppressed: bool = True, d
     return {"features": done, "suppressed": suppressed}
 
 
-@inventor_tool(retry=True)
+@inventor_tool(retry=True, read_only=True)
 def get_physical_properties(app, document: Optional[str] = None, occurrence: Optional[str] = None):
     """Mass, volume, surface area, centre of mass and bounding box of a part or assembly (or one occurrence in an assembly)."""
     doc = find_document(app, document)
@@ -924,139 +955,6 @@ def get_physical_properties(app, document: Optional[str] = None, occurrence: Opt
         "bounding_box_mm": {"min": lo, "max": hi, "size": [round(b - a, 4) for a, b in zip(lo, hi)]},
         "material": safe(lambda: doc.ActiveMaterial.DisplayName) if doc.DocumentType == K_PART else None,
     }
-
-
-@inventor_tool(retry=True)
-def sketch_and_extrude(
-    app,
-    shape: Literal["rectangle", "circle"],
-    plane: Literal["XY", "XZ", "YZ"] = "XY",
-    width: float = 50.0,
-    height: float = 50.0,
-    diameter: float = 25.0,
-    center_x: float = 0.0,
-    center_y: float = 0.0,
-    distance: float = 10.0,
-    through_all: bool = False,
-    direction: Literal["positive", "negative", "symmetric"] = "positive",
-    operation: Literal["join", "cut", "intersect", "new_body"] = "join",
-    name: Optional[str] = None,
-    document: Optional[str] = None,
-):
-    """Sketch a rectangle (width x height) or circle (diameter) centred at (center_x, center_y) on an origin plane and extrude it. All mm. The sketch is fully dimensioned (size, plus position from the part origin, which is what center_x/center_y are measured from); the result reports sketch_status. Re-reference those location dimensions afterwards if something other than the origin drives the position. The first feature in an empty part must use 'join' or 'new_body'."""
-    doc = require(find_document(app, document), K_PART)
-    cd = doc.ComponentDefinition
-    tg = app.TransientGeometry
-    txn = app.TransactionManager.StartTransaction(doc, "MCP sketch_and_extrude")
-    try:
-        out = _sketch_and_extrude_body(
-            app, doc, cd, tg, shape, plane, width, height, diameter, center_x, center_y,
-            distance, through_all, direction, operation, name,
-        )
-    except Exception:
-        txn.Abort()  # roll back the half-built sketch instead of leaving it in the document
-        raise
-    txn.End()
-    return out
-
-
-def _sketch_and_extrude_body(app, doc, cd, tg, shape, plane, width, height, diameter, center_x,
-                             center_y, distance, through_all, direction, operation, name):
-    sketch = cd.Sketches.Add(cd.WorkPlanes.Item(ORIGIN_PLANES[plane]))
-    origin = sketch.AddByProjectingEntity(cd.WorkPoints.Item(1))
-    cx, cy = to_cm(center_x), to_cm(center_y)
-    at_origin = abs(cx) < 1e-7 and abs(cy) < 1e-7
-    # Geometry drawn exactly on the projected origin point confuses Inventor (the points
-    # overlap, AddCoincident throws and the sketch stays under-constrained). Draw it slightly
-    # off and let the coincident constraint pull it onto the origin.
-    if at_origin:
-        cx, cy = 0.1, 0.1
-    centre = tg.CreatePoint2d(cx, cy)
-    if shape == "rectangle":
-        hw, hh = to_cm(width) / 2, to_cm(height) / 2
-        sketch.SketchLines.AddAsTwoPointCenteredRectangle(centre, tg.CreatePoint2d(cx + hw, cy + hh))
-    else:
-        sketch.SketchCircles.AddByCenterRadius(centre, to_cm(diameter) / 2)
-    dim_error = _dimension_simple_sketch(sketch, tg, origin, shape, at_origin)
-    profile = sketch.Profiles.AddForSolid()
-    extrudes = cd.Features.ExtrudeFeatures
-    definition = extrudes.CreateExtrudeDefinition(profile, OPERATIONS[operation])
-    if through_all:
-        definition.SetThroughAllExtent(DIRECTIONS[direction])
-    else:
-        definition.SetDistanceExtent(to_cm(distance), DIRECTIONS[direction])
-    feature = extrudes.Add(definition)
-    if name:
-        feature.Name = name
-    out = {
-        "feature": feature.Name,
-        "sketch": sketch.Name,
-        "health_status": safe(lambda: feature.HealthStatus),
-        "sketch_status": SKETCH_STATUS.get(safe(lambda: sketch.ConstraintStatus), "unknown"),
-    }
-    if dim_error:
-        out["dimension_error"] = dim_error
-    return out
-
-
-SKETCH_STATUS = {51713: "fully_constrained", 51714: "under_constrained", 51715: "over_constrained", 51716: "unknown"}
-K_HORIZONTAL_DIM, K_VERTICAL_DIM = 19201, 19202
-
-
-def _locate_from_origin(sketch: Any, tg: Any, origin: Any, point: Any, label_offset: float,
-                        at_origin: bool = False) -> None:
-    """Fix a sketch point's position relative to the projected origin point: a horizontal and
-    a vertical distance, or an alignment constraint where the distance would be zero."""
-    gc, dc = sketch.GeometricConstraints, sketch.DimensionConstraints
-    x, y = point.Geometry.X, point.Geometry.Y
-    if at_origin or (abs(x) < 1e-7 and abs(y) < 1e-7):
-        gc.AddCoincident(point, origin)
-        return
-    if abs(x) < 1e-7:
-        gc.AddVerticalAlign(origin, point)
-    else:
-        dc.AddTwoPointDistance(origin, point, K_HORIZONTAL_DIM, tg.CreatePoint2d(x / 2, y + label_offset))
-    if abs(y) < 1e-7:
-        gc.AddHorizontalAlign(origin, point)
-    else:
-        dc.AddTwoPointDistance(origin, point, K_VERTICAL_DIM, tg.CreatePoint2d(x + label_offset, y / 2))
-
-
-def _dimension_simple_sketch(sketch: Any, tg: Any, origin: Any, shape: str,
-                             at_origin: bool = False) -> Optional[str]:
-    """Dimension the single rectangle or circle sketch_and_extrude just drew. Never fails the
-    tool: on an API error it returns the message and the sketch is left as drawn."""
-    try:
-        dc = sketch.DimensionConstraints
-        if shape == "circle":
-            circle = next(e for e in items(sketch.SketchCircles))
-            c, r = circle.CenterSketchPoint, circle.Radius
-            dc.AddDiameter(circle, tg.CreatePoint2d(c.Geometry.X + r * 1.5, c.Geometry.Y + r * 1.5))
-            _locate_from_origin(sketch, tg, origin, c, r + 1.0, at_origin)
-            return None
-        lines = [ln for ln in items(sketch.SketchLines) if not ln.Construction]
-        horiz = next(ln for ln in lines if abs(ln.Geometry.Direction.Y) < 1e-9)
-        vert = next(ln for ln in lines if abs(ln.Geometry.Direction.X) < 1e-9)
-        for ln, orient in ((horiz, K_HORIZONTAL_DIM), (vert, K_VERTICAL_DIM)):
-            a, b = ln.StartSketchPoint, ln.EndSketchPoint
-            mx, my = (a.Geometry.X + b.Geometry.X) / 2, (a.Geometry.Y + b.Geometry.Y) / 2
-            text = tg.CreatePoint2d(mx, my + 1.0) if orient == K_HORIZONTAL_DIM else tg.CreatePoint2d(mx + 1.0, my)
-            dc.AddTwoPointDistance(a, b, orient, text)
-        # Locate the rectangle by its centre point if the centred-rectangle call made one
-        # (it is constrained to the diagonals); otherwise by a corner.
-        cx = sum(p.Geometry.X for ln in lines for p in (ln.StartSketchPoint,)) / len(lines)
-        cy = sum(p.Geometry.Y for ln in lines for p in (ln.StartSketchPoint,)) / len(lines)
-        centre = None
-        for p in items(sketch.SketchPoints):
-            if abs(p.Geometry.X - cx) < 1e-6 and abs(p.Geometry.Y - cy) < 1e-6:
-                centre = p
-                break
-        if at_origin and centre is None:
-            raise RuntimeError("no centre point found to place on the origin")
-        _locate_from_origin(sketch, tg, origin, centre or horiz.StartSketchPoint, 1.0, at_origin)
-        return None
-    except Exception as exc:  # noqa: BLE001 - report, don't break the extrude
-        return f"could not fully dimension sketch: {exc}"
 
 
 @inventor_tool
@@ -1084,7 +982,7 @@ def fillet_all_edges(app, radius: float, feature: Optional[str] = None, document
 # ---------------------------------------------------------------------------
 # assemblies
 # ---------------------------------------------------------------------------
-@inventor_tool(retry=True)
+@inventor_tool(retry=True, read_only=True)
 def get_assembly_tree(app, document: Optional[str] = None, max_depth: int = 3):
     """Occurrence tree of an assembly with file, position (mm), grounded/suppressed/visible flags."""
     doc = require(find_document(app, document), K_ASSEMBLY)
@@ -1103,7 +1001,7 @@ def get_assembly_tree(app, document: Optional[str] = None, max_depth: int = 3):
     return {"assembly": doc.DisplayName, "occurrences": walk(doc.ComponentDefinition.Occurrences, 1)}
 
 
-@inventor_tool(retry=True)
+@inventor_tool(retry=True, read_only=True)
 def get_bill_of_materials(app, document: Optional[str] = None, structured: bool = False):
     """BOM rows: item, quantity, part number, description, file. Parts-only view by default; structured=True for top-level structured view."""
     doc = require(find_document(app, document), K_ASSEMBLY)
@@ -1217,7 +1115,7 @@ def set_component_state(
     return occurrence_summary(occ)
 
 
-@inventor_tool
+@inventor_tool(destructive=True)
 def delete_component(app, occurrence: str, document: Optional[str] = None):
     """Remove an occurrence (and its constraints) from the assembly. The part file on disk is not deleted."""
     doc = require(find_document(app, document), K_ASSEMBLY)
@@ -1227,7 +1125,7 @@ def delete_component(app, occurrence: str, document: Optional[str] = None):
     return {"deleted": name}
 
 
-@inventor_tool
+@inventor_tool(destructive=True)
 def replace_component(app, occurrence: str, new_path: str, replace_all: bool = False, document: Optional[str] = None):
     """Swap an occurrence for a different file, keeping placement. replace_all swaps every instance of the same file."""
     doc = require(find_document(app, document), K_ASSEMBLY)
@@ -1236,7 +1134,7 @@ def replace_component(app, occurrence: str, new_path: str, replace_all: bool = F
     return {"replaced": occurrence, "with": new_path, "all_instances": replace_all}
 
 
-@inventor_tool(retry=True)
+@inventor_tool(retry=True, read_only=True)
 def list_constraints(app, document: Optional[str] = None):
     """Assembly constraints and joints: name, type, the two occurrences, suppressed, health."""
     doc = require(find_document(app, document), K_ASSEMBLY)
@@ -1378,7 +1276,7 @@ Options: flip (reverse the joint direction), flip_alignment, gap_mm, angle_deg (
     )
 
 
-@inventor_tool(retry=True)
+@inventor_tool(retry=True, read_only=True)
 def find_geometry(
     app,
     occurrence: str,
@@ -1394,7 +1292,7 @@ def find_geometry(
     return joints.describe(joints.proxy(occ, entity))
 
 
-@inventor_tool(retry=True)
+@inventor_tool(retry=True, read_only=True)
 def check_interference(app, occurrences: Optional[list[str]] = None, document: Optional[str] = None):
     """Find interfering (overlapping) components. Checks the listed occurrences against each other, or every top-level occurrence if omitted."""
     doc = require(find_document(app, document), K_ASSEMBLY)
@@ -1424,7 +1322,7 @@ def check_interference(app, occurrences: Optional[list[str]] = None, document: O
 # ---------------------------------------------------------------------------
 # lightening pockets
 # ---------------------------------------------------------------------------
-@inventor_tool(retry=True)
+@inventor_tool(retry=True, read_only=True)
 def plan_lightening_pockets(
     app,
     part: str,
@@ -1457,7 +1355,7 @@ def plan_lightening_pockets(
     return [json.dumps(r["stats"], indent=1), Image(data=r["png"], format="png")]
 
 
-@inventor_tool
+@inventor_tool(destructive=True)
 def apply_lightening_pockets(app, plan_id: str, replace_existing: bool = True):
     """Cut a planned set of lightening pockets (from plan_lightening_pockets) into the part: one through-cut feature 'Lightening Pockets' plus fillet feature(s) 'Pocket Fillets'. Existing pockets from an earlier run are replaced only after the new ones succeed; on any failure the part is left as it was. Reports mass before/after against the plan. The pocket sketch is intentionally left undimensioned (team rule: pockets are regenerated, not hand-edited). Does not save."""
     from . import pocketing
@@ -1474,7 +1372,7 @@ def apply_lightening_pockets(app, plan_id: str, replace_existing: bool = True):
             safe(lambda: previous.Activate())
 
 
-@inventor_tool
+@inventor_tool(destructive=True)
 def remove_lightening_pockets(app, part: str):
     """Delete lightening pockets made by apply_lightening_pockets (pocket cut, its fillets and sketch) from a part. Does not save."""
     from . import pocketing
@@ -1556,7 +1454,7 @@ def constrain_sketch(app, sketch: str, constraints: list[dict[str, Any]], part: 
     return modeling.constrain_sketch(app, doc, sketch, constraints)
 
 
-@inventor_tool(retry=True)
+@inventor_tool(retry=True, read_only=True)
 def describe_sketch(app, sketch: str, part: Optional[str] = None):
     """Every entity of a sketch with its ref (line3, circle1, arc2, point4), coordinates in sketch mm, projected/construction flags, its dimensions and constraint status. Changes nothing."""
     doc = resolve_document(app, part, (K_PART,))
@@ -1761,7 +1659,7 @@ def add_face_constraint(
                                         tolerance_mm, name)
 
 
-@inventor_tool(retry=True)
+@inventor_tool(retry=True, read_only=True)
 def measure(app, a: dict[str, Any], b: dict[str, Any], document: Optional[str] = None):
     """Minimum distance between two targets (plus the angle when both are planes/lines). Each target is {'point_mm': [x,y,z]}, {'origin': 'XY'|'XZ'|'YZ'|'X'|'Y'|'Z'|'point', 'occurrence'?} or {'near_mm': [x,y,z], 'pick': 'face'|'plane'|'cylinder'|'edge'|'circle', 'occurrence': 'Part:1' (assemblies only), 'tolerance_mm'?}. Coordinates are document mm (assembly mm in an assembly). Changes nothing."""
     doc = find_document(app, document)
@@ -1823,7 +1721,7 @@ if SCRIPTING_ENABLED:
     # Set when a script raises; the next script must acknowledge it (circuit breaker).
     LAST_SCRIPT_ERROR = adsk_proxy.SCRIPT_BREAKER  # shared with Autodesk's code tools
 
-    @inventor_tool
+    @inventor_tool(destructive=True)
     def run_inventor_script(app, code: str, acknowledge_error: bool = False):
         """Run Python against the Inventor COM API for anything the other tools don't cover. Globals: app, doc (active document), items(coll) for 1-based collections, find_document(app, name), find_occurrence(asm_def, 'A:1/B:1'), resolve_document(app, ref), open_for_edit(app, doc), com_type(obj), to_cm/to_mm, math, state (a dict kept between calls). Assign to `result` (JSON-able) to return a value; print() output is returned too. Internal units are cm and radians. Enum gotchas: kPlaneSurface=5890 (5891 is cylinder); Plane.Normal ignores face sense. Draw sketch geometry from plain Point2d coordinates, then Merge endpoints of lines you drew (never Merge into a projected/reference point; build on it instead), then dimension it fully from design-intent references (DimensionConstraints.AddTwoPointDistance / AddDiameter / AddOffset; DimensionOrientationEnum kHorizontalDim=19201, kVerticalDim=19202, kAlignedDim=19203) and check Sketch.ConstraintStatus == 51713 (fully constrained; 51714 = under). Exceptions, left undimensioned: lightening-pocket sketches and data-driven geometry computed here (simulation results, fitted curves, many loft sections); name them after their source. Use scripts for that computation, then build the geometry with create_sketch_3d / loft / sweep where possible. Each script runs in one transaction on the ACTIVE document: if it raises, that document's changes are rolled back, but edits to other documents are not, so activate the document you edit first. After a failed script the next call is refused until you pass acknowledge_error=true; first check state with a read-only script and do not retry the same goal with a riskier API call."""
         if LAST_SCRIPT_ERROR and not acknowledge_error:

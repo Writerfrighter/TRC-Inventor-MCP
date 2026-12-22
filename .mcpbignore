@@ -6,6 +6,7 @@ backups/
 .git/
 .github/
 dist/
+tests/
 scripts/
 skills/
 .agents/

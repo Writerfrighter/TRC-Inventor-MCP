@@ -37,7 +37,11 @@ import uuid
 from dataclasses import asdict, dataclass, field
 from typing import Any, Optional
 
+from functools import lru_cache
+
 try:
+    import numpy as np
+    import shapely
     from shapely import affinity
     from shapely.geometry import LineString, Point, Polygon
     from shapely.geometry.polygon import orient
@@ -118,6 +122,9 @@ class Row(tuple):
 
     def __new__(cls, geom, normal):
         return super().__new__(cls, (geom, normal))
+
+    def __getnewargs__(self):          # so rows survive pickling to worker processes
+        return (self[0], self[1])
 
     geom = property(lambda self: self[0])
     normal = property(lambda self: self[1])
@@ -257,31 +264,44 @@ def spokes(anchors, nodes, outer, side, s: PocketSettings):
     return unary_union(strips) if strips else None
 
 
-def _halfplane(n, bound, side, L=1e5):
-    """Polygon for {x : side * (n . x - bound) >= 0}."""
-    nx, ny = n
+@lru_cache(maxsize=8192)
+def _halfplanes(opts, L=1e5):
+    """Polygons for {x : side * (n . x - bound) >= 0}, one per (n, side, bound), built in one
+    vectorized call. Cached: every lattice cell near a keep-out asks for the same cuts.
+    Same float operations in the same order as building them one at a time."""
+    a = np.array([(n[0], n[1], side, bound) for n, side, bound in opts], dtype=float)
+    nx, ny, side, bound = a.T
     tx, ty = -ny, nx
     bx, by = nx * bound, ny * bound
     far = side * L
-    return Polygon([(bx + tx * L, by + ty * L), (bx - tx * L, by - ty * L),
-                    (bx - tx * L + nx * far, by - ty * L + ny * far),
-                    (bx + tx * L + nx * far, by + ty * L + ny * far)])
+    p0 = np.stack([bx + tx * L, by + ty * L], -1)
+    ring = np.stack([p0, np.stack([bx - tx * L, by - ty * L], -1),
+                     np.stack([bx - tx * L + nx * far, by - ty * L + ny * far], -1),
+                     np.stack([bx + tx * L + nx * far, by + ty * L + ny * far], -1), p0], axis=1)
+    return shapely.polygons(ring)
+
+
+def _bbox_apart(poly, minx, miny, maxx, maxy):
+    a = poly.bounds
+    return a[2] < minx or maxx < a[0] or a[3] < miny or maxy < a[1]
 
 
 def _trim_options(poly, k, normals):
     """Half-planes that clear keep-out k, or None when k doesn't touch poly."""
     if isinstance(k, Row):                           # line of holes: may also cut parallel to it
-        if poly.intersection(k.geom).area < 1e-6:
+        if _bbox_apart(poly, *k.geom.bounds) or poly.intersection(k.geom).area < 1e-6:
             return None
         pts = list(k.geom.exterior.coords)
         dirs = list(normals) + [k.normal]
     elif isinstance(k, tuple):                       # keep-out circle (cx, cy, R)
         cx, cy, R = k
-        if poly.distance(Point(cx, cy)) >= R - 1e-9:
+        minx, miny, maxx, maxy = poly.bounds         # distance to the box is a lower bound
+        if (math.hypot(max(minx - cx, 0.0, cx - maxx), max(miny - cy, 0.0, cy - maxy)) >= R - 1e-9
+                or poly.distance(Point(cx, cy)) >= R - 1e-9):
             return None
         return [(n, side, n[0] * cx + n[1] * cy + side * R) for n in normals for side in (-1, 1)]
     else:                                            # keep-out polygon (non-round hole)
-        if poly.intersection(k).area < 1e-6:
+        if _bbox_apart(poly, *k.bounds) or poly.intersection(k).area < 1e-6:
             return None
         pts = list(k.exterior.coords)
         dirs = list(normals)
@@ -293,17 +313,15 @@ def _trim_options(poly, k, normals):
 
 
 def _trim_once(poly, k, normals):
+    """Largest piece left after any one of k's straight cuts (all cuts in one shapely call)."""
     opts = _trim_options(poly, k, normals)
     if opts is None:
         return poly
-    best = None
-    for n, side, bound in opts:
-        parts = _parts(poly.intersection(_halfplane(n, bound, side)))
-        if parts:
-            cand = max(parts, key=lambda g: g.area)
-            if best is None or cand.area > best.area:
-                best = cand
-    return best if best is not None else Polygon()
+    parts = shapely.get_parts(shapely.intersection(poly, _halfplanes(tuple(opts))))
+    parts = parts[(shapely.get_type_id(parts) == 3) & ~shapely.is_empty(parts)]   # polygons only, as _parts
+    if not len(parts):
+        return Polygon()
+    return parts[int(np.argmax(shapely.area(parts)))]   # first largest, as the old loop chose
 
 
 def _trim_straight(poly, small, normals, max_perm: int = 4, radius: float = 0.0, min_width: float = 0.0):
@@ -406,10 +424,110 @@ def _symmetry(pockets, axes, center):
     return max(scores)
 
 
+# Worker processes for the layout search (0 = run in this process). The MCP server leaves it
+# at 0, since a stdio server shouldn't spawn children; tests/pocket_baseline.py can set it.
+WORKERS = 0
+_CTX: dict = {}
+
+
+def _init_worker(ctx):
+    _CTX.update(ctx)
+
+
+def _candidate(job):
+    """One lattice (size, rotation, offset): its pockets and score. Reads the plate from _CTX."""
+    side, angle, ox, oy = job
+    c = _CTX
+    s, outer = c["s"], c["outer"]
+    cells, nodes = lattice(outer.bounds, side, angle, ox, oy, c["cx"], c["cy"])
+    if s.style != "spokes":
+        sp = None
+        normals = [(math.cos(math.radians(angle + a + 90)), math.sin(math.radians(angle + a + 90)))
+                   for a in (0, 60, 120)]
+        pk = _pockets_for(c["region"], cells, s, c["small"], normals)
+    else:
+        sp = spokes(c["anchors"], nodes, outer, side, s)
+        pk = _pockets_for(c["region"].difference(sp) if sp is not None else c["region"], cells, s)
+    allowed = c["region"].difference(sp) if sp is not None else c["region"]
+    for axis in c["axes"]:   # symmetric plate: score the mirrored layout, not the raw one
+        pk = _mirror_pockets(pk, axis, c["mcenter"], allowed, c["small"], s)
+    area = sum(p.area for p in pk)
+    return {"score": area - s.pocket_penalty * len(pk), "area": area, "pockets": pk, "spokes": sp,
+            "params": {"cell_side": side, "angle": angle, "offset": [round(ox, 3), round(oy, 3)]}}
+
+
+MIRROR_TOL = 0.01   # mm: mirrored pockets may miss the region/keep-outs by float noise, no more
+
+
+def _hits_keepout(poly, k) -> bool:
+    if isinstance(k, Row):
+        return poly.intersection(k.geom).area > MIRROR_TOL
+    if isinstance(k, tuple):
+        return poly.distance(Point(k[0], k[1])) < k[2] - MIRROR_TOL
+    return poly.intersection(k).area > MIRROR_TOL
+
+
+def _mirror_pockets(pockets, axis, center, region, small, s: PocketSettings):
+    """Exactly mirrored pockets for a plate that is symmetric about `axis` ("x": left/right).
+
+    Pockets are trimmed one at a time, so small asymmetries in the holes (and ties between
+    equally good trims) leave mirrored pairs looking different. Keep one half and mirror it;
+    pockets on the axis are cut to their symmetric core and re-rounded. Where a mirrored pocket
+    doesn't fit (a hole that isn't mirrored), the other side keeps the pockets the planner made
+    there. Both halves are tried as the source; the one that removes more material wins.
+    """
+    cx, cy = center
+    xf, yf = (-1, 1) if axis == "x" else (1, -1)
+    c, lo, hi = (cx, 0, 2) if axis == "x" else (cy, 1, 3)
+
+    def mirror(g):
+        return orient(affinity.scale(g, xfact=xf, yfact=yf, origin=(cx, cy)), 1.0)
+
+    def crosses(g):
+        b = g.bounds
+        return b[lo] < c < b[hi]
+
+    def offset(g):
+        return (g.centroid.x if axis == "x" else g.centroid.y) - c
+
+    room = prep(region.buffer(MIRROR_TOL))
+    r = s.corner_radius
+    mid = []
+    for p in pockets:
+        if crosses(p):
+            core = p.intersection(mirror(p))
+            for ep in _parts(core.buffer(-r, join_style="round", quad_segs=16)):
+                if ep.buffer(-(s.min_width / 2 - r)).is_empty:
+                    continue
+                for q in _parts(ep.buffer(r, join_style="round", quad_segs=32)):
+                    if q.area >= s.min_area:
+                        mid.append(orient(q, 1.0))
+    best, best_area = pockets, -1.0
+    for sign in (-1, 1):
+        out = list(mid)
+        mirrored = []
+        for p in pockets:
+            if crosses(p) or sign * offset(p) <= 0:
+                continue
+            out.append(p)
+            m = mirror(p)
+            if room.contains(m) and not any(_hits_keepout(m, k) for k in small):
+                mirrored.append(m)
+        out += mirrored
+        # the other half keeps its own pockets wherever no mirrored one landed
+        out += [q for q in pockets if not crosses(q) and sign * offset(q) < 0
+                and not any(q.intersects(m) for m in mirrored)]
+        area = sum(p.area for p in out)
+        if area > best_area + 1e-9:
+            best, best_area = out, area
+    return best
+
+
 def make_layout(outer, holes, s: PocketSettings, symmetry_weight: float = 0.6, finalists: int = 16,
                 outer_arcs=()):
     """Search lattice size/rotation/offset. Candidates are scored on removed area; the
-    best few are re-ranked to favour layouts that share the plate's own mirror symmetry."""
+    best few are re-ranked to favour layouts that share the plate's own mirror symmetry.
+    On a symmetric plate each candidate is mirrored before scoring (see _candidate)."""
     require_shapely()
     uniform = s.style != "spokes"
     base_region, circles, anchors, small = keepouts(outer, holes, s, subtract_small_circles=not uniform)
@@ -417,27 +535,28 @@ def make_layout(outer, holes, s: PocketSettings, symmetry_weight: float = 0.6, f
     c = outer.centroid
     # lattice through the symmetry centre when there is one, so mirrored layouts exist
     cx, cy = (mcenter if axes else (c.x, c.y))
-    cands = []
+    jobs = []
     for side in (s.cell_sizes or default_sizes(outer)):
         h = side * math.sqrt(3) / 2
         for angle in (s.angles or (0, 30)):
             for ox in (0, side / 2, side / 4):
                 for oy in (0, h / 3, h / 2, 2 * h / 3):
-                    cells, nodes = lattice(outer.bounds, side, angle, ox, oy, cx, cy)
-                    if uniform:
-                        sp = None
-                        normals = [(math.cos(math.radians(angle + a + 90)), math.sin(math.radians(angle + a + 90)))
-                                   for a in (0, 60, 120)]
-                        pk = _pockets_for(base_region, cells, s, small, normals)
-                    else:
-                        sp = spokes(anchors, nodes, outer, side, s)
-                        region = base_region.difference(sp) if sp is not None else base_region
-                        pk = _pockets_for(region, cells, s)
-                    area = sum(p.area for p in pk)
-                    cands.append({"score": area - s.pocket_penalty * len(pk), "area": area,
-                                  "pockets": pk, "spokes": sp,
-                                  "params": {"cell_side": side, "angle": angle,
-                                             "offset": [round(ox, 3), round(oy, 3)]}})
+                    jobs.append((side, angle, ox, oy))
+    ctx = {"s": s, "outer": outer, "region": base_region, "small": small, "anchors": anchors, "cx": cx, "cy": cy,
+           "axes": axes, "mcenter": mcenter}
+    _init_worker(ctx)
+    t0 = time.time()
+    cands = [_candidate(jobs[0])]
+    rest = jobs[1:]
+    workers = min(WORKERS, len(rest))
+    # Worker processes take ~0.6 s to start: only worth it when the search would take >1 s here.
+    if workers > 1 and (time.time() - t0) * len(rest) > 1.0:
+        from concurrent.futures import ProcessPoolExecutor
+        with ProcessPoolExecutor(workers, initializer=_init_worker, initargs=(ctx,)) as ex:
+            # independent candidates; map keeps their order, so the pick is the same as in-process
+            cands += list(ex.map(_candidate, rest, chunksize=max(1, len(rest) // (workers * 3))))
+    else:
+        cands += [_candidate(j) for j in rest]
     cands.sort(key=lambda d: -d["score"])
     top = cands[:finalists]
     for d in top:

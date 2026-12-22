@@ -89,7 +89,7 @@ You can also turn individual tools off in your client: in Claude Code with a per
 - **Documents:** refer to them by full path, file name (`Turret.iam`), or name without extension. Leave it out to use the active document.
 - **Occurrences:** by browser name (`Shooter Plate:1`), with `/` to reach into sub-assemblies (`Turret:1/Flywheel:1/Shaft:2`).
 - **Parameter expressions** are Inventor expressions: `"120 mm"`, `"Width / 2"`, `"30 deg"`.
-- **Sketches end fully dimensioned.** Any sketch Claude creates or edits should report fully constrained before the part is saved, so a teammate can change a size by editing a number instead of dragging geometry. `sketch_and_extrude` does this itself and returns `sketch_status`. Dimensions follow design intent rather than defaulting to the origin:
+- **Sketches end fully dimensioned.** Any sketch Claude creates or edits should report fully constrained before the part is saved, so a teammate can change a size by editing a number instead of dragging geometry. `constrain_sketch` reports the status after each step. Dimensions follow design intent rather than defaulting to the origin:
   - Holes that mate to another part: the spacing between them, plus one location from the feature they line up with (a grid hole, an axle hole, a plate edge).
   - goBILDA grid holes: from one anchor hole in multiples of the 8 / 24 mm pitch.
   - Geometry driven by motion or other parts (funnels, axle positions): from axle or wheel centres, or from parameters such as ball diameter and clearance.
@@ -103,14 +103,14 @@ You can also turn individual tools off in your client: in Claude Code with a per
 | Session & documents | `inventor_status`, `list_documents`, `open_document`, `new_document`, `activate_document`, `save_document`, `close_document`, `get_document_info`, `rebuild_document` |
 | Viewing | `capture_view` (returns a PNG; can snap to front/top/iso and fit), `get_selection` (what you have selected in Inventor) |
 | Parameters & properties | `list_parameters`, `set_parameters`, `add_user_parameter`, `get_iproperties`, `set_iproperties`, `set_material` |
-| Parts | `list_features`, `set_features_suppressed`, `get_physical_properties`, `sketch_and_extrude`, `fillet_all_edges` |
+| Parts | `list_features`, `set_features_suppressed`, `get_physical_properties`, `fillet_all_edges` |
 | Sketches & features | `create_sketch`, `constrain_sketch`, `describe_sketch`, `create_sketch_3d`, `extrude`, `revolve`, `loft`, `sweep`, `add_holes`, `rectangular_pattern`, `circular_pattern`, `mirror_features`, `fillet_edges`, `chamfer_edges` (see [Modeling without scripts](#modeling-without-scripts)) |
 | Assemblies | `get_assembly_tree`, `get_bill_of_materials`, `place_component`, `transform_component`, `set_component_state` (visible / suppressed / grounded), `delete_component`, `replace_component`, `list_constraints`, `add_origin_constraint`, `add_joint`, `find_geometry`, `edit_constraint` (constraints and joints), `add_face_constraint`, `check_interference`, `measure` |
 | Lightening pockets | `plan_lightening_pockets` (preview image + mass estimate; changes nothing), `apply_lightening_pockets`, `remove_lightening_pockets` |
 | Export & drawings | `export_document` (.stp, .igs, .sat, .stl, .obj, .pdf, .dwg, .dxf, .png), `export_parts` (every part in an assembly, or sheet-metal flat patterns to DXF), `create_drawing` |
 | Long calls | `job_result`: collects the result of any call that answered `still_running` |
 | Escape hatch | `run_inventor_script`: only when code execution is on (see [Settings](#settings)) |
-| Autodesk official (2027.2+) | iLogic rules and event triggers, Model States / iPart / iAssembly tables, representations, `edit_parameter`, `edit_properties`, `export_document_as_pdf`, `export_document_as_image`, `set_view`, `get_project_info`, `find_materials`, … (see below) |
+| Autodesk official (2027.2+) | iLogic rules and event triggers, Model States / iPart / iAssembly tables, representations, `edit_properties`, `export_document_as_pdf`, `export_document_as_image`, `set_view`, `get_project_info`, `find_materials`, … (see below) |
 
 ### Joints
 
@@ -135,7 +135,7 @@ These tools cover what scripts were mostly used for, with plain data in and no c
 
 Inventor 2027.2 Professional ships its own local MCP server (`Bin\AutodeskAssistant\InvMcpStdio.exe`, the same tools the Autodesk Assistant uses). When it's installed, this server starts it at launch and re-exports its tools, so one connection gives you both sets. Their descriptions start with `[Autodesk official tool …]`; they use Inventor's document units and full file paths rather than this server's mm convention.
 
-- **Duplicates are hidden.** Where both servers do the same job (`save_document`, `place_component`, `set_component_state`, `get_document_info`, open/close/list documents, selection, parameter listing and creation), this server's version is kept.
+- **Duplicates are hidden.** Where both servers do the same job (`save_document`, `place_component`, `set_component_state`, `get_document_info`, open/close/list documents, selection, parameter listing, creation and editing, and model update), this server's version is kept.
 - **Code tools follow the same switch.** Autodesk's `execute_python_script`, `execute_ilogic_code` and the iLogic rule/trigger tools (`create_ilogic_rule`, `edit_ilogic_rule`, `run_ilogic_rule`, `edit_event_triggers`, `manage_external_rule_directories`) only appear when code execution is on. Event triggers save code into the file, where it runs for anyone who opens it. The tools that run code share `run_inventor_script`'s circuit breaker: after a failure the next one needs `acknowledge_error=true`.
 - **Never held open.** Autodesk's server allows one agent per Inventor instance, so each forwarded call starts it, makes the call and lets it exit (about 1–2 s extra). Several clients running this server can share it; if another agent is mid-call, the call waits and retries. The tool list is cached in `%LOCALAPPDATA%\inventor-mcp` so the tools still appear if it's busy at startup.
 - **One call at a time.** Forwarded calls take the same COM queue as this server's own tools, so the two never drive Inventor at once, and long calls get a `job_result` id like everything else.
