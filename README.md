@@ -11,7 +11,20 @@ It talks to Inventor through its COM API from an ordinary Python process, so the
 
 ## Install
 
-Start Inventor first. If it isn't running, the server launches it (you can turn that off).
+Two commands in PowerShell install the server and the Shaper add-in, and register both with Claude Desktop and Claude Code:
+
+```powershell
+uv tool install https://github.com/Writerfrighter/TRC-Inventor-MCP/releases/download/v0.6.0/inventor_mcp-0.6.0-py3-none-any.whl
+inventor-mcp install
+```
+
+No `uv` yet? Run `irm https://astral.sh/uv/install.ps1 | iex` first. `inventor-mcp install` also finds old installs (a dev checkout registered with `uv run --directory` or a repo's `.venv`, the Claude Desktop extension, the Claude Code plugin, stale Shaper copies) and offers to remove them, keeping settings such as code execution. Add `--scripting` to turn on the tools that run Python and iLogic code. `inventor-mcp status` shows what's installed; `inventor-mcp uninstall` removes it. Restart Claude and Inventor afterwards.
+
+With Shaper loaded, the lightening-pocket tools run inside Inventor (about 4x faster to plan on a 52-hole plate); without it they fall back to the Python planner.
+
+Maintainers: `python scripts/build_release.py` builds and signs the add-in and writes the wheel to `dist/` (it needs Inventor installed, so it can't run in GitHub Actions).
+
+The other ways to install are below. Start Inventor first. If it isn't running, the server launches it (you can turn that off).
 
 Each release has three files: `inventor-mcp-<version>.mcpb` (Claude Desktop extension), `inventor-mcp-<version>.plugin` (Claude plugin, with the server and an `inventor-modeling` skill that teaches good modeling habits: design-intent dimensions, goBILDA/FRC hole patterns, checking each step) and `inventor-mcp-<version>-chatgpt.zip` (ChatGPT desktop / Codex plugin with the same skill). `python scripts/package.py` builds them locally into `dist/`.
 

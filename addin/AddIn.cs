@@ -250,7 +250,7 @@ namespace ShaperAddIn
 
         public void ExecuteCommand(int commandID) { }
         // Lets a script outside Inventor run the same in-process auto plan: Automation.AutoReport()
-        public object Automation => _cards == null ? null : new ShaperAutomation(_cards);
+        public object Automation => new ShaperAutomation(_cards, _app);
     }
 
     [ComVisible(true)]
@@ -258,7 +258,15 @@ namespace ShaperAddIn
     public class ShaperAutomation
     {
         readonly Cards _cards;
-        internal ShaperAutomation(Cards cards) => _cards = cards;
-        public string AutoReport() { try { return _cards.AutoReport(); } catch (Exception e) { return "FAILED: " + e; } }
+        readonly Inventor.Application _app;
+        internal ShaperAutomation(Cards cards, Inventor.Application app) { _cards = cards; _app = app; }
+        public string Version() => typeof(ShaperAutomation).Assembly.GetName().Version.ToString();
+        public string AutoReport() { try { return _cards?.AutoReport() ?? "Shaper isn't started"; } catch (Exception e) { return "FAILED: " + e; } }
+
+        // The MCP server's lightening-pocket tools, in-process (McpPockets): plan, poll until it's done, apply, remove.
+        public string PlanPockets(string path, string settingsJson) => McpPockets.Start(_app, path, settingsJson);
+        public string PocketPlan(string id) => McpPockets.Poll(id);
+        public string ApplyPockets(string id) => McpPockets.Apply(_app, id);
+        public string RemovePockets(string path) => McpPockets.Remove(_app, path);
     }
 }

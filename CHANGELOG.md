@@ -1,6 +1,9 @@
 # Changelog
 
-## Unreleased
+## 0.6.0 (2026-12-22)
+
+- One package with the Shaper add-in inside, installed in two commands: `uv tool install <wheel>` then `inventor-mcp install`. It copies the signed add-in into Inventor's ApplicationPlugins and registers the server with Claude Desktop (including the store app's `Claude-Data` config folder) and Claude Code by absolute path, so nothing depends on `uv` being on Claude's `PATH`. It finds old installs (dev checkouts, the Desktop extension, the Claude Code plugin, stale Shaper copies and `.addin` files), removes what it safely can and keeps their settings. `inventor-mcp status` and `inventor-mcp uninstall` too. The skills are copied into Claude Code.
+- With Shaper loaded, `plan_lightening_pockets`, `apply_lightening_pockets` and `remove_lightening_pockets` run inside Inventor. Same pockets; on a 52-hole plate planning went from 25 s to 6 s and applying from 33 s to 21 s. Planning runs on a worker thread, so Inventor stays responsive.
 
 - Build docs: `render_part_thumbnails`, `find_subassemblies`, `render_parts_panel`, `render_exploded_view` and `render_group_explode` make the pictures for an illustrated BOM and a step-by-step assembly guide. They draw in a hidden scratch assembly that's closed unsaved.
 - An `inventor-build-docs` skill ships in the Claude and ChatGPT plugins and covers the whole workflow.

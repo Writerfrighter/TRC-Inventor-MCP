@@ -1322,6 +1322,46 @@ def check_interference(app, occurrences: Optional[list[str]] = None, document: O
 # ---------------------------------------------------------------------------
 # lightening pockets
 # ---------------------------------------------------------------------------
+SHAPER_ID = "{92ED01A1-D11A-48AB-8AC5-AFBDB551466E}"
+
+
+def _shaper(app):
+    """The Shaper add-in's automation object when Shaper is loaded and has the in-process pocket
+    tools (reading a plate there skips thousands of cross-process COM calls), else None."""
+    try:
+        addin = app.ApplicationAddIns.ItemById(SHAPER_ID)
+        if not addin.Activated:
+            return None
+        auto = addin.Automation
+        _ = auto.Version   # older Shaper builds don't have the MCP entry points (late binding reads it as a property)
+        return auto
+    except Exception:
+        return None
+
+
+def _shaper_json(text: str):
+    r = json.loads(text)
+    if isinstance(r, dict) and "error" in r:
+        raise InventorError(r["error"])
+    return r
+
+
+def _plan_in_shaper(auto, doc, opts: dict):
+    from . import pocketing
+
+    plan_id = _shaper_json(auto.PlanPockets(doc.FullFileName, json.dumps(opts)))["plan_id"]
+    deadline = time.time() + 600
+    while not (text := auto.PocketPlan(plan_id)):   # the layout runs on a worker thread in Inventor
+        if time.time() > deadline:
+            raise InventorError("Planning took over 10 minutes; try larger cell_sizes_mm.")
+        time.sleep(0.25)
+    stats = _shaper_json(text)
+    with open(stats.pop("preview_png"), "rb") as f:
+        png = f.read()
+    pocketing.PLANS[plan_id] = {"path": doc.FullFileName, "shaper": True, "stats": stats, "created": time.time()}
+    return [json.dumps(stats, indent=1), Image(data=png, format="png")]
+
+
 @inventor_tool(retry=True, read_only=True)
 def plan_lightening_pockets(
     app,
@@ -1351,6 +1391,13 @@ def plan_lightening_pockets(
     )
     if corner_radius_mm * 2 > min_pocket_width_mm:
         raise InventorError("min_pocket_width_mm must be at least twice corner_radius_mm.")
+    auto = _shaper(app) if doc.FullFileName else None   # the add-in opens parts by path
+    if auto is not None:
+        return _plan_in_shaper(auto, doc, {
+            "web_mm": web_mm, "edge_margin_mm": edge_margin_mm, "hole_margin_mm": hole_margin_mm,
+            "large_opening_margin_mm": large_opening_margin_mm, "corner_radius_mm": corner_radius_mm,
+            "min_pocket_width_mm": min_pocket_width_mm, "min_pocket_area_mm2": min_pocket_area_mm2,
+            "style": style, "cell_sizes_mm": cell_sizes_mm, "truss_angle_deg": truss_angle_deg})
     r = pocketing.plan(app, doc, settings)
     return [json.dumps(r["stats"], indent=1), Image(data=r["png"], format="png")]
 
@@ -1363,6 +1410,11 @@ def apply_lightening_pockets(app, plan_id: str, replace_existing: bool = True):
     plan = pocketing.PLANS.get(plan_id)
     if plan is None:
         raise InventorError(f"No plan '{plan_id}' (plans are lost when the server restarts). Plan again.")
+    if plan.get("shaper"):
+        auto = _shaper(app)
+        if auto is None:
+            raise InventorError("The Shaper add-in that made this plan isn't loaded any more. Plan again.")
+        return _shaper_json(auto.ApplyPockets(plan_id))
     previous = app.ActiveDocument
     doc = open_for_edit(app, resolve_document(app, plan["path"], (K_PART,)))
     try:
@@ -1378,7 +1430,12 @@ def remove_lightening_pockets(app, part: str):
     from . import pocketing
 
     previous = app.ActiveDocument
-    doc = open_for_edit(app, resolve_document(app, part, (K_PART,)))
+    doc = resolve_document(app, part, (K_PART,))
+    auto = _shaper(app) if doc.FullFileName else None
+    if auto is not None:   # one undo step, as in the Shaper panel
+        removed = _shaper_json(auto.RemovePockets(doc.FullFileName))
+        return {"part": doc.DisplayName, "removed": removed, "mass_g": round(doc.ComponentDefinition.MassProperties.Mass * 1000, 1)}
+    doc = open_for_edit(app, doc)
     try:
         removed = pocketing.remove_pockets(doc)
         cd = doc.ComponentDefinition
