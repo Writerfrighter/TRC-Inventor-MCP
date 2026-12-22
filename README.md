@@ -18,7 +18,7 @@ uv tool install https://github.com/Writerfrighter/TRC-Inventor-MCP/releases/down
 inventor-mcp install
 ```
 
-No `uv` yet? Run `irm https://astral.sh/uv/install.ps1 | iex` first. `inventor-mcp install` also finds old installs (a dev checkout registered with `uv run --directory` or a repo's `.venv`, the Claude Desktop extension, the Claude Code plugin, stale Shaper copies) and offers to remove them, keeping settings such as code execution. Add `--scripting` to turn on the tools that run Python and iLogic code. `inventor-mcp status` shows what's installed; `inventor-mcp uninstall` removes it. Restart Claude and Inventor afterwards.
+No `uv` yet? Run `irm https://astral.sh/uv/install.ps1 | iex` first, then open a new PowerShell window. `inventor-mcp install` also finds old installs (a dev checkout registered with `uv run --directory` or a repo's `.venv`, the Claude Desktop extension, the Claude Code plugin, stale Shaper copies) and offers to remove them, keeping settings such as code execution. Add `--scripting` to turn on the tools that run Python and iLogic code. `inventor-mcp status` shows what's installed; `inventor-mcp uninstall` removes it. Restart Claude and Inventor afterwards.
 
 With Shaper loaded, the lightening-pocket tools run inside Inventor (about 4x faster to plan on a 52-hole plate); without it they fall back to the Python planner.
 
