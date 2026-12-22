@@ -12,6 +12,7 @@ backups/
 *-chatgpt.zip
 
 addin/bin/
+src/inventor_mcp/shaper_addin/
 addin/obj/
 
 # Shaper add-in test projects: build output, logs, pictures (the store data in addin-test/bin is kept)

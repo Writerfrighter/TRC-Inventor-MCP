@@ -1875,6 +1875,11 @@ if SCRIPTING_ENABLED:
 
 def main() -> None:
     import argparse
+    import sys
+
+    if sys.argv[1:2] and sys.argv[1] in ("install", "uninstall", "status"):
+        from .installer import main as installer_main
+        raise SystemExit(installer_main(sys.argv[1:]))
 
     parser = argparse.ArgumentParser(description="Autodesk Inventor MCP server")
     parser.add_argument("--http", action="store_true", help="serve streamable HTTP instead of stdio")

@@ -74,6 +74,17 @@ def smart_app_control_on():
         return False
 
 
+def build(inventor=None, signed=True):
+    """Build the add-in (signed: before anything copies it, never a half-signed build). Returns (folder, files to ship)."""
+    out = os.path.join(REPO, "addin", "bin", "out")
+    subprocess.run(["dotnet", "build", os.path.join(REPO, "addin", "ShaperAddIn.csproj"), "-c", "Release",
+                    "-o", out, f"-p:InventorDir={inventor or inventor_dir()}"], check=True)
+    if signed:
+        sign(os.path.join(out, "ShaperAddIn.dll"))
+    files = [f for f in os.listdir(out) if f.endswith(".dll") and not f.startswith("Autodesk.")]
+    return out, files + ["ShaperAddIn.deps.json", "Shaper.addin", "ShaperAddIn.pdb"]   # pdb: line numbers in addin.log
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--inventor", default=inventor_dir(), help="Inventor install folder (default: newest found)")
@@ -81,13 +92,7 @@ def main():
     ap.add_argument("--zip", action="store_true", help="write dist/Shaper.zip for teammates instead of installing")
     args = ap.parse_args()
 
-    out = os.path.join(REPO, "addin", "bin", "out")
-    subprocess.run(["dotnet", "build", os.path.join(REPO, "addin", "ShaperAddIn.csproj"), "-c", "Release",
-                    "-o", out, f"-p:InventorDir={args.inventor}"], check=True)
-    if not args.no_sign and (args.zip or smart_app_control_on()):   # a zip goes to PCs that may have it
-        sign(os.path.join(out, "ShaperAddIn.dll"))   # before copying: never install a half-signed build
-    files = [f for f in os.listdir(out) if f.endswith(".dll") and not f.startswith("Autodesk.")]
-    ship = files + ["ShaperAddIn.deps.json", "Shaper.addin", "ShaperAddIn.pdb"]   # pdb: line numbers in addin.log
+    out, ship = build(args.inventor, not args.no_sign and (args.zip or smart_app_control_on()))   # a zip goes to PCs that may have it
 
     if args.zip:
         path = os.path.join(REPO, "dist", "Shaper.zip")

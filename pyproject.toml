@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "inventor-mcp"
-version = "0.5.0"
+version = "0.6.0"
 description = "MCP server for driving a live Autodesk Inventor session over COM"
 readme = "README.md"
 requires-python = ">=3.10"
@@ -24,6 +24,10 @@ inventor-mcp = "inventor_mcp.server:main"
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/inventor_mcp"]
+artifacts = ["src/inventor_mcp/shaper_addin/*"]   # signed add-in, gitignored, put there by scripts/build_release.py
+
+[tool.hatch.build.targets.wheel.force-include]
+"skills" = "inventor_mcp/skills"
 
 [project.urls]
 Homepage = "https://github.com/Writerfrighter/TRC-Inventor-MCP"
