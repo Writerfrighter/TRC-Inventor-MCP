@@ -1,4 +1,5 @@
 import json
+import os
 import sys
 from types import SimpleNamespace
 
@@ -12,6 +13,7 @@ def profile(tmp_path, monkeypatch):
     for var, sub in (("APPDATA", "Roaming"), ("LOCALAPPDATA", "Local"), ("USERPROFILE", "home")):
         (tmp_path / sub).mkdir()
         monkeypatch.setenv(var, str(tmp_path / sub))
+    monkeypatch.setenv("PATH", os.path.join(os.environ.get("SystemRoot", r"C:\Windows"), "System32"))   # no inventor-mcp.exe from the test's own venv
     desk = tmp_path / "Local" / "Claude-Data" / "claude_abc" / "claude_desktop_config.json"
     desk.parent.mkdir(parents=True)
     desk.write_text(json.dumps({"preferences": {"x": 1}, "mcpServers": {
