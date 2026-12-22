@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+- Build docs: `render_part_thumbnails`, `find_subassemblies`, `render_parts_panel`, `render_exploded_view` and `render_group_explode` make the pictures for an illustrated BOM and a step-by-step assembly guide. They draw in a hidden scratch assembly that's closed unsaved.
+- An `inventor-build-docs` skill ships in the Claude and ChatGPT plugins and covers the whole workflow.
+
 ## 0.5.0 (2026-12-01)
 
 - `inventor_status` answers straight away while an earlier call is still running, instead of queueing behind it and timing out. It lists the running jobs and how long they've run, and says how to recover: close the dialog Inventor is waiting on, or end a frozen Inventor in Task Manager, after which the next call reconnects without restarting the server.
