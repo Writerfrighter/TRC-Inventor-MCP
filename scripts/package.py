@@ -24,8 +24,8 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 DIST = ROOT / "dist"
 
-SERVER_FILES = ["pyproject.toml", "uv.lock", "README.md", "LICENSE", "SECURITY.md", "CHANGELOG.md"]
-SERVER_DIRS = ["src"]
+SERVER_FILES = ["src/mcpb_entry.py", "pyproject.toml", "uv.lock", "README.md", "LICENSE", "SECURITY.md", "CHANGELOG.md"]
+SERVER_DIRS = ["src/inventor_mcp"]   # only the package: other folders under src/ are local work
 SKIP_PARTS = {"__pycache__", ".venv", "backups", "dist", ".git"}
 
 
