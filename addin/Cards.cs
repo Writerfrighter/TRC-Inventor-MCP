@@ -18,7 +18,7 @@ namespace ShaperAddIn
         public IntPtr Handle { get; }
     }
 
-    class Cards
+    partial class Cards
     {
         readonly Core _core;
         readonly Action<string> _say;
@@ -1246,33 +1246,41 @@ namespace ShaperAddIn
             var left = _autoAll.Where(l => Used(l) && l.Commit != null && l.Error != null).ToList();   // their preview failed
             foreach (var l in left) Log.Write($"auto: left out {l.Title}: {l.Error}");
             Close();
-            var sw = Stopwatch.StartNew();
-            int done = 0;
-            var failed = new List<string>();
-            int before = 0;
-            try { before = _core.ActiveAssembly().Def.Occurrences.Count; } catch (Exception) { }
             try
             {
-                _core.OneUndo("Shaper: auto-assemble", () =>
-                {
-                    foreach (var l in lines)
-                    {
-                        try { l.Commit(); done++; }
-                        catch (Exception e) { failed.Add($"{l.Title}: {e.Message}"); Log.Write("auto insert: " + e); }
-                    }
-                    foreach (var l in lines.Where(l => l.AfterAll != null))
-                        try { l.AfterAll(); } catch (Exception e) { Log.Write("auto after: " + e); }
-                });
-                // what the insert ran into: belts through spacers, parts sketched over each other
-                var overlaps = new List<string>();
-                try { overlaps = _core.Overlaps(before); } catch (Exception e) { Log.Write("auto overlaps: " + e); }
-                foreach (var o in overlaps) Log.Write("auto overlap: " + o);
-                _say($"Auto-assembled {done} of {lines.Count} in {sw.Elapsed.TotalSeconds:0.0} s (one undo)."
+                var (done, failed, overlaps, seconds) = InsertLines(lines);
+                _say($"Auto-assembled {done.Count} of {lines.Count} in {seconds:0.0} s (one undo)."
                      + (overlaps.Count > 0 ? $" Overlaps ({overlaps.Count}): " + string.Join("; ", overlaps.Take(3)) + (overlaps.Count > 3 ? "; more in the log" : "") + "." : " No overlaps.")
-                     + (failed.Count > 0 ? " Failed: " + string.Join("; ", failed.Take(3)) : "")
+                     + (failed.Count > 0 ? " Failed: " + string.Join("; ", failed.Take(3).Select(f => $"{f.Line.Title}: {f.Why}")) : "")
                      + (left.Count > 0 ? $" Left out {left.Count}: " + string.Join("; ", left.Take(3).Select(l => $"{l.Title}: {l.Error}")) : ""));
             }
             catch (Exception e) { _say("Error: " + e.Message); Log.Write("auto: " + e); }
+        }
+
+        // Commits these lines as one undo step, then looks for overlaps: Enter on the card and the chat (McpAuto)
+        // both insert here. A line that fails is left out and the rest still go in.
+        (List<(CardLine Line, string What)> Done, List<(CardLine Line, string Why)> Failed, List<string> Overlaps, double Seconds) InsertLines(List<CardLine> lines)
+        {
+            var sw = Stopwatch.StartNew();
+            var done = new List<(CardLine Line, string What)>();
+            var failed = new List<(CardLine Line, string Why)>();
+            int before = 0;
+            try { before = _core.ActiveAssembly().Def.Occurrences.Count; } catch (Exception) { }
+            _core.OneUndo("Shaper: auto-assemble", () =>
+            {
+                foreach (var l in lines)
+                {
+                    try { done.Add((l, l.Commit())); }
+                    catch (Exception e) { failed.Add((l, e.Message)); Log.Write("auto insert: " + e); }
+                }
+                foreach (var l in lines.Where(l => l.AfterAll != null))
+                    try { l.AfterAll(); } catch (Exception e) { Log.Write("auto after: " + e); }
+            });
+            // what the insert ran into: belts through spacers, parts sketched over each other
+            var overlaps = new List<string>();
+            try { overlaps = _core.Overlaps(before); } catch (Exception e) { Log.Write("auto overlaps: " + e); }
+            foreach (var o in overlaps) Log.Write("auto overlap: " + o);
+            return (done, failed, overlaps, sw.Elapsed.TotalSeconds);
         }
 
         Pill ActivePillObj => ActiveLine is CardLine l && l.Pills.Count > 0 ? l.Pills[Math.Clamp(_card.ActivePill, 0, l.Pills.Count - 1)] : null;

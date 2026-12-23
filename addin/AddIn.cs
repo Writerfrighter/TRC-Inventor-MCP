@@ -268,5 +268,10 @@ namespace ShaperAddIn
         public string PocketPlan(string id) => McpPockets.Poll(id);
         public string ApplyPockets(string id) => McpPockets.Apply(_app, id);
         public string RemovePockets(string path) => McpPockets.Remove(_app, path);
+
+        // The MCP server's auto-assembly tools (McpAuto): plan the active assembly, then insert that plan's lines
+        // ("[1,3]", or "null" for every line used by default).
+        public string PlanAuto() => _cards?.PlanAuto() ?? McpPockets.Err("Shaper isn't started.");
+        public string ApplyAuto(string id, string linesJson) => _cards?.ApplyAuto(id, linesJson) ?? McpPockets.Err("Shaper isn't started.");
     }
 }

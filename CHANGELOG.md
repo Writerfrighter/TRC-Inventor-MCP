@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Ask for Shaper's auto-assembler in chat: `plan_auto_assembly` lists the bearings, shafts, bolts, belts, gears and motors it would insert and what doesn't fit, and `apply_auto_assembly` inserts all or some of them after you agree, as one undo step. It refuses if the assembly changed in between. Needs the updated Shaper add-in.
 - Shaper's part search understands sizes however they're typed (`1/2" hex`, `0.5 hex`, `4 inch`, `36 tooth`, `m4x10`), part numbers without dashes, other names (`bolt`, `locknut`, `pdh`), goBILDA motor speeds (`312 rpm`) and typos. When nothing matches it shows the closest parts and says so. Copies of one product show once, and the search popup opens on your recent parts.
 - REV's Control, Driver and Pneumatic Hubs are no longer named "Repair Service" in Shaper.
 - Applying pockets checks every hole and edge of the plate first, and asks for a new plan if any moved. Before, a hole moved after planning could end up under a pocket. The Shaper add-in has the same fix.

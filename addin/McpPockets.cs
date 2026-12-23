@@ -28,7 +28,7 @@ namespace ShaperAddIn
 
         static readonly ConcurrentDictionary<string, Job> Jobs = new();
 
-        static string Err(object e) => new JsonObject { ["error"] = e is Exception x ? x.GetBaseException().Message : e.ToString() }.ToJsonString();
+        internal static string Err(object e) => new JsonObject { ["error"] = e is Exception x ? x.GetBaseException().Message : e.ToString() }.ToJsonString();
 
         // settings JSON uses the MCP tool's names (web_mm, style, cell_sizes_mm, ...)
         static PocketSettings Settings(string json)

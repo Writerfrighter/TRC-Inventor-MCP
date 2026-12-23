@@ -124,6 +124,7 @@ You can also turn individual tools off in your client: in Claude Code with a per
 | Sketches & features | `create_sketch`, `constrain_sketch`, `describe_sketch`, `create_sketch_3d`, `extrude`, `revolve`, `loft`, `sweep`, `add_holes`, `rectangular_pattern`, `circular_pattern`, `mirror_features`, `fillet_edges`, `chamfer_edges` (see [Modeling without scripts](#modeling-without-scripts)) |
 | Assemblies | `get_assembly_tree`, `get_bill_of_materials`, `place_component`, `transform_component`, `set_component_state` (visible / suppressed / grounded), `delete_component`, `replace_component`, `list_constraints`, `add_origin_constraint`, `add_joint`, `find_geometry`, `edit_constraint` (constraints and joints), `add_face_constraint`, `check_interference`, `measure` |
 | Lightening pockets | `plan_lightening_pockets` (preview image + mass estimate; changes nothing), `apply_lightening_pockets`, `remove_lightening_pockets` |
+| Auto-assembly (needs Shaper) | `plan_auto_assembly` (what would go in and what doesn't fit; inserts nothing), `apply_auto_assembly` |
 | Export & drawings | `export_document` (.stp, .igs, .sat, .stl, .obj, .pdf, .dwg, .dxf, .png), `export_parts` (every part in an assembly, or sheet-metal flat patterns to DXF), `create_drawing` |
 | Build docs | `render_part_thumbnails`, `find_subassemblies`, `render_parts_panel`, `render_exploded_view`, `render_group_explode` (drawn in a hidden scratch assembly; your files are never touched). Images go to `Documents\InventorMCP\<assembly>\` |
 | Long calls | `job_result`: collects the result of any call that answered `still_running` |
@@ -187,6 +188,10 @@ Needs MCP Python SDK 2.x; on 1.x this part is skipped.
 
 Pocketing only keeps clear of holes. Anything that sits flat on the plate without bolting through it (pads, belt paths, wire runs) is your call: check the preview.
 
+### Auto-assembly
+
+`plan_auto_assembly` runs Shaper's auto-assembler (Shift+A) on the active assembly and lists the bearings, shafts, bolts, spacers, belts, gears and motors it would insert, and why any can't be made. Claude shows you the list; once you agree, `apply_auto_assembly` inserts all of it or only the lines you pick, as one undo step. If the assembly changed in between, it refuses and Claude has to plan again. Planning leaves the assembly alone, but can create the part files the plan needs. Nothing is saved for you.
+
 ### Long-running calls
 
 Some links between Claude and your computer give up after about 60 s while Inventor keeps working. Any call that takes longer than `INVENTOR_MCP_CALL_BUDGET` seconds (default 45) answers `{"status": "still_running", "job_id": ...}`, and `job_result(job_id)` picks up the outcome. Re-running the original call would repeat the change.
@@ -197,6 +202,7 @@ Some links between Claude and your computer give up after about 60 s while Inven
 - "Show me the turret from the iso view."
 - "Set `ShooterAngle` to 35 deg and tell me if anything breaks."
 - "Check the drivetrain for interference."
+- "What would Shaper put in this gearbox? Leave out the motors."
 - "Give me a BOM with part numbers, then fill in missing descriptions."
 - "Place `C:\TRC\Parts\Bearing.ipt` and make it coaxial with the shaft's Z axis."
 - "Export every part in this assembly to STEP for the laser cutter vendor."
