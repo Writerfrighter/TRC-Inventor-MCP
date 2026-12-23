@@ -16,6 +16,7 @@
 - `install` moves a skill folder that differs from ours to `~/.claude/skills-replaced` instead of deleting it, and `uninstall` removes the skills it installed.
 - `apply_lightening_pockets(replace_existing=False)` is honoured with Shaper loaded; it used to replace the pockets anyway.
 - The Claude Desktop extension no longer includes the add-in's source, and releases have one `.mcpb` file instead of two.
+- CI runs Shaper's name, search, fastener, calculator and pocket planner checks on every pull request. The rest of the add-in needs Inventor and is still tested by hand.
 
 ## 0.6.0 (2026-12-22)
 

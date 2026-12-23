@@ -35,3 +35,11 @@ jobs:
           node-version: 22
       - name: Validate Claude Desktop extension manifest
         run: npx -y @anthropic-ai/mcpb validate manifest.json
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 8.0.x
+      # The rest of the add-in needs Autodesk.Inventor.Interop.dll, which only comes with Inventor
+      - name: Shaper names and search, on a sample library
+        run: dotnet run --project addin-test/NamesTest.csproj -c Release
+      - name: Shaper pocket planner matches the Python one
+        run: dotnet run --project addin-test/pockets -c Release -- tests/pocket_baseline.json
