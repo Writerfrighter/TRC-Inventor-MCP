@@ -1,10 +1,11 @@
-// Self-check for names and the sub-part filter, against the real library.
+// Self-check for names, the sub-part filter, search and the calculator, against the library folder given,
+// or without one against a small sample (SampleLibrary.cs), as CI does.
 using System;
 using System.Diagnostics;
 using System.Linq;
 using ShaperAddIn;
 
-var root = args[0];
+var root = args.Length > 0 ? args[0] : SampleLibrary.Create();
 var sw = Stopwatch.StartNew();
 var lib = new Library(root, System.IO.Path.Combine(System.IO.Path.GetTempPath(), "shaper_names_test.json"));
 lib.Parts = lib.Scan();
