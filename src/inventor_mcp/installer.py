@@ -183,9 +183,11 @@ def find_old() -> list[Old]:
             old.append(Old(f"Shaper .addin registration {a}", remove=lambda a=a: os.remove(a)))
 
     here = os.path.normcase(str(Path(sys.executable).parent))
+    receipt = Path(sys.prefix) / "uv-receipt.toml"   # `uv tool install` lists the launchers it made for this copy
+    launchers = receipt.read_text(encoding="utf-8").lower() if receipt.exists() else ""
     for d in os.environ.get("PATH", "").split(os.pathsep):
         exe = Path(d) / "inventor-mcp.exe"
-        if d and exe.exists() and os.path.normcase(str(Path(d))) != here:
+        if d and exe.exists() and os.path.normcase(str(Path(d))) != here and f'"{exe.as_posix().lower()}"' not in launchers:
             old.append(Old(f"another inventor-mcp on PATH: {exe}", fix="pip uninstall inventor-mcp (in that Python)"))
     return old
 

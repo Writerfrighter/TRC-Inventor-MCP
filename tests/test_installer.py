@@ -41,6 +41,17 @@ def test_install_replaces_old_registrations_and_keeps_settings(profile):
     assert installer.find_old() == []
 
 
+def test_uvs_own_launcher_is_not_an_old_install(profile, monkeypatch, tmp_path):
+    ours, other = tmp_path / "bin" / "inventor-mcp.exe", tmp_path / "Python" / "inventor-mcp.exe"
+    for exe in (ours, other):
+        exe.parent.mkdir()
+        exe.touch()
+    (tmp_path / "uv-receipt.toml").write_text(f'entrypoints = [{{ name = "inventor-mcp", install-path = "{ours.as_posix()}" }}]')
+    monkeypatch.setattr(sys, "prefix", str(tmp_path))
+    monkeypatch.setenv("PATH", os.pathsep.join([str(ours.parent), str(other.parent)]))
+    assert [o.what for o in installer.find_old() if "on PATH" in o.what] == [f"another inventor-mcp on PATH: {other}"]
+
+
 def test_uninstall_removes_only_ours(profile):
     installer.main(["install", "--yes"])
     installer.main(["uninstall", "--yes"])

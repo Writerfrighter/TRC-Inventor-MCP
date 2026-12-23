@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.7.1 (2026-12-23)
+
+- `inventor-mcp install` and `status` no longer list the launcher `uv` made for this copy as an old install to remove.
+- Install or update with one line, `irm https://raw.githubusercontent.com/Writerfrighter/TRC-Inventor-MCP/main/install.ps1 | iex`. It gets `uv` if needed and works with Smart App Control on, which blocks the `inventor-mcp` command.
+
 ## 0.7.0 (2026-12-23)
 
 - Ask for Shaper's auto-assembler in chat: `plan_auto_assembly` lists the bearings, shafts, bolts, belts, gears and motors it would insert and what doesn't fit, and `apply_auto_assembly` inserts all or some of them after you agree, as one undo step. It refuses if the assembly changed in between. Needs the updated Shaper add-in.
