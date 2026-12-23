@@ -46,3 +46,62 @@ def test_uninstall_removes_only_ours(profile):
     installer.main(["uninstall", "--yes"])
     assert servers(profile.desk) == {"other": {"command": "x"}}
     assert "inventor" not in servers(profile.code)
+
+
+def settings(profile):
+    return profile.code.parent / ".claude" / "settings.json"
+
+
+def test_backup_is_the_file_before_the_run(profile):
+    before = profile.code.read_text()
+    installer.main(["install", "--yes"])
+    backups = list(profile.code.parent.glob(".claude.json.*.inventor-mcp.bak"))
+    assert [b.read_text() for b in backups] == [before]
+
+
+def test_someone_elses_inventor_server_is_left_alone(profile):
+    theirs = {"command": "node", "args": ["cad-server.js"]}
+    profile.code.write_text(json.dumps({"mcpServers": {"inventor": theirs}}))
+    installer.main(["install", "--yes"])
+    installer.main(["uninstall", "--yes"])
+    assert servers(profile.code) == {"inventor": theirs}
+    assert not settings(profile).exists()   # rules named mcp__inventor__* would allow their tools
+
+
+def test_answering_no_keeps_the_old_registration(profile, monkeypatch):
+    before = servers(profile.desk)
+    monkeypatch.setattr(installer, "_ask", lambda *_: False)
+    installer.main(["install"])
+    assert servers(profile.desk) == before
+    assert not settings(profile).exists()
+
+
+def test_read_only_tools_are_allowed_and_nothing_else(profile):
+    settings(profile).parent.mkdir()
+    settings(profile).write_text(json.dumps({"model": "x", "permissions": {"allow": ["Bash(ls)"], "deny": ["Read(x)"]}}))
+    installer.main(["install", "--yes"])
+    installer.main(["install", "--yes"])   # adds nothing twice
+    p = json.loads(settings(profile).read_text())["permissions"]
+    # spelled out on purpose: a tool newly marked read_only must be looked at before it skips the prompt
+    assert p["allow"] == ["Bash(ls)"] + ["mcp__inventor__" + t for t in (
+        "capture_view", "check_interference", "describe_sketch", "find_geometry", "get_assembly_tree",
+        "get_bill_of_materials", "get_document_info", "get_iproperties", "get_physical_properties", "get_selection",
+        "inventor_status", "job_result", "list_constraints", "list_documents", "list_features", "list_parameters", "measure")]
+    installer.main(["uninstall", "--yes"])
+    assert json.loads(settings(profile).read_text()) == {"model": "x", "permissions": {"allow": ["Bash(ls)"], "deny": ["Read(x)"]}}
+
+
+def test_skills_keep_user_edits_and_uninstall(profile, monkeypatch, tmp_path):
+    src = tmp_path / "skills"
+    (src / "inventor-modeling").mkdir(parents=True)
+    (src / "inventor-modeling" / "SKILL.md").write_text("ours")
+    monkeypatch.setattr(installer, "SKILLS_SRC", src)
+    claude = profile.code.parent / ".claude"
+    dest = claude / "skills" / "inventor-modeling"
+    dest.mkdir(parents=True)
+    (dest / "mine.md").write_text("mine")
+    installer.main(["install", "--yes"])
+    assert [f.name for f in dest.iterdir()] == ["SKILL.md"]
+    assert [f.read_text() for f in (claude / "skills-replaced").rglob("mine.md")] == ["mine"]
+    installer.main(["uninstall", "--yes"])
+    assert not dest.exists()

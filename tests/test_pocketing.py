@@ -1,10 +1,13 @@
 """Pocket planner geometry. Pure shapely: runs without Inventor."""
 
+from types import SimpleNamespace
+
 import pytest
 
 shapely = pytest.importorskip("shapely")
 from shapely.geometry import Point, box  # noqa: E402
 
+from inventor_mcp import pocketing  # noqa: E402
 from inventor_mcp.pocketing import PocketSettings, as_circle, make_layout  # noqa: E402
 
 TOL = 0.05  # mm
@@ -68,3 +71,31 @@ def test_as_circle():
     assert (round(cx, 3), round(cy, 3)) == (3, 4)
     assert r == pytest.approx(10, abs=0.01)
     assert as_circle(box(0, 0, 10, 10)) is None
+
+
+def test_moved_hole_is_noticed_and_order_is_not():
+    pts = [(0, 0, 0), (5, 0, 0), (5, 3, 0)]
+    assert pocketing._same_points(pts, pts[::-1])
+    assert not pocketing._same_points(pts, [(0, 0, 0), (5, 0, 0), (5, 3.06, 0)])   # a hole moved 0.6 mm
+    assert not pocketing._same_points(pts, pts + [(1, 1, 0)])
+    assert not pocketing._same_points(pts, [pts[0], pts[0], pts[1]])
+
+
+def test_refusing_a_stale_plan_puts_the_old_pockets_back(monkeypatch):
+    class Items(list):
+        def Item(self, name):
+            return next(x for x in self if x.Name == name)
+
+    feature = SimpleNamespace(Name="Lightening Pockets", Suppressed=False)
+    sketch = SimpleNamespace(Name="Lightening Pockets Sketch")
+    cd = SimpleNamespace(Features=Items([feature]), Sketches=Items([sketch]), MassProperties=SimpleNamespace(Mass=1))
+    doc = SimpleNamespace(ComponentDefinition=cd, FullFileName="p.ipt", DisplayName="p", Update=lambda: None)
+    monkeypatch.setattr(pocketing, "items", list)
+    monkeypatch.setattr(pocketing, "_match_face", lambda *a: None)
+    monkeypatch.setattr(pocketing, "plate_faces", lambda cd: (None, None, 1))
+    monkeypatch.setattr(pocketing, "_edge_points", lambda faces: [(1, 0, 0)])
+    monkeypatch.setitem(pocketing.PLANS, "old", {"path": "p.ipt", "settings": None, "layout": None,
+                                                 "geo": {"normal": 0, "root": 0, "edge_points": [(0, 0, 0)]}})
+    with pytest.raises(RuntimeError, match="changed since planning"):
+        pocketing.apply(None, doc, "old")
+    assert (feature.Name, feature.Suppressed, sketch.Name) == ("Lightening Pockets", False, "Lightening Pockets Sketch")

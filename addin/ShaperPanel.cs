@@ -207,7 +207,8 @@ namespace ShaperAddIn
             else
             {
                 hits = _core.Lib.Search(q, type, 150);
-                _count.Text = hits.Count == 150 ? "150+ parts" : $"{hits.Count} part{(hits.Count == 1 ? "" : "s")}";
+                _count.Text = _core.Lib.ClosestOnly ? "No exact match. Closest parts:"
+                    : hits.Count == 150 ? "150+ parts" : $"{hits.Count} part{(hits.Count == 1 ? "" : "s")}";
             }
             _grid.SetItems(hits);
         }

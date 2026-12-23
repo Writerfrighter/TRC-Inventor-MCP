@@ -1,8 +1,10 @@
+<img src="src/inventor_mcp/icon.png" width="96" alt="">
+
 # inventor-mcp
 
 An MCP server that connects Claude, ChatGPT, Codex or any other MCP client to a **running Autodesk Inventor session** on Windows. It can open and inspect parts and assemblies, screenshot the viewport, edit parameters and iProperties, move, place and constrain components, check interference, and export STEP/STL/PDF.
 
-It talks to Inventor through its COM API from an ordinary Python process, so there is no add-in to install and a crash in the server can't take Inventor down with it.
+It talks to Inventor through its COM API from an ordinary Python process, so a crash in the server can't take Inventor down with it. The optional Shaper add-in is different: it runs inside Inventor, which makes the lightening-pocket tools faster, but a crash there could affect your Inventor session.
 
 ## Requirements
 
@@ -18,7 +20,9 @@ uv tool install https://github.com/Writerfrighter/TRC-Inventor-MCP/releases/down
 inventor-mcp install
 ```
 
-No `uv` yet? Run `irm https://astral.sh/uv/install.ps1 | iex` first, then open a new PowerShell window. `inventor-mcp install` also finds old installs (a dev checkout registered with `uv run --directory` or a repo's `.venv`, the Claude Desktop extension, the Claude Code plugin, stale Shaper copies) and offers to remove them, keeping settings such as code execution. Add `--scripting` to turn on the tools that run Python and iLogic code. `inventor-mcp status` shows what's installed; `inventor-mcp uninstall` removes it. Restart Claude and Inventor afterwards.
+No `uv` yet? Run `irm https://astral.sh/uv/install.ps1 | iex` first, then open a new PowerShell window. `inventor-mcp install` also finds old installs (a dev checkout registered with `uv run --directory` or a repo's `.venv`, the Claude Desktop extension, the Claude Code plugin, stale Shaper copies) and offers to remove them, keeping settings such as code execution. Shaper needs Inventor 2025 or newer; the MCP server itself also works with 2024. Add `--scripting` to turn on the tools that run Python and iLogic code. It never replaces another program's MCP server named `inventor`, and it backs up each config file it changes next to the original (`*.inventor-mcp.bak`). `inventor-mcp status` shows what's installed; `inventor-mcp uninstall` removes it. Restart Claude and Inventor afterwards.
+
+**Fewer permission prompts.** `inventor-mcp install` offers to let Claude Code run the tools that only look (`inventor_status`, `list_parameters`, `measure`, `capture_view` and so on) without asking each time. Anything that edits, saves, exports, deletes or runs code still asks. `--yes` accepts this too. The rules go in `~/.claude/settings.json`, and `uninstall` takes them out. Claude Desktop, and the Claude Code plugin install, keep their own permissions: choose "always allow" the first time each tool asks.
 
 With Shaper loaded, the lightening-pocket tools run inside Inventor (about 4x faster to plan on a 52-hole plate); without it they fall back to the Python planner.
 
@@ -151,7 +155,7 @@ Inventor 2027.2 Professional ships its own local MCP server (`Bin\AutodeskAssist
 
 - **Duplicates are hidden.** Where both servers do the same job (`save_document`, `place_component`, `set_component_state`, `get_document_info`, open/close/list documents, selection, parameter listing, creation and editing, and model update), this server's version is kept.
 - **Code tools follow the same switch.** Autodesk's `execute_python_script`, `execute_ilogic_code` and the iLogic rule/trigger tools (`create_ilogic_rule`, `edit_ilogic_rule`, `run_ilogic_rule`, `edit_event_triggers`, `manage_external_rule_directories`) only appear when code execution is on. Event triggers save code into the file, where it runs for anyone who opens it. The tools that run code share `run_inventor_script`'s circuit breaker: after a failure the next one needs `acknowledge_error=true`.
-- **Never held open.** Autodesk's server allows one agent per Inventor instance, so each forwarded call starts it, makes the call and lets it exit (about 1–2 s extra). Several clients running this server can share it; if another agent is mid-call, the call waits and retries. The tool list is cached in `%LOCALAPPDATA%\inventor-mcp` so the tools still appear if it's busy at startup.
+- **Never held open.** Autodesk's server allows one agent per Inventor instance, so each forwarded call starts it, makes the call and lets it exit (about 1–2 s extra). Several clients running this server can share it; if another agent is mid-call, the call waits and retries. The tool list is cached in `%LOCALAPPDATA%\inventor-mcp` so the tools still appear if it's busy at startup. If Inventor wasn't running and there's no saved list, the server checks every 15 s and adds the tools once it is; a client that ignores tool-list updates needs a reconnect.
 - **One call at a time.** Forwarded calls take the same COM queue as this server's own tools, so the two never drive Inventor at once, and long calls get a `job_result` id like everything else.
 - **Optional.** Without Inventor 2027.2 Professional (or if it doesn't answer within 30 s) the server starts with its own tools; `inventor_status` reports why under `autodesk_mcp`.
 
@@ -221,6 +225,7 @@ These come from reading existing Inventor MCP servers (see Credits) and Inventor
 
 - **"Inventor is not running"**: start Inventor, or turn **Start Inventor if it isn't running** back on.
 - **Plugin won't start (Claude Code, ChatGPT)**: check that `uv --version` works in a new terminal. The first launch downloads Python packages, so it can take a minute.
+- **Inventor stays in Task Manager after you close it**: the server's connection used to keep it running with no window. The server now quits it within about 15 seconds. If a hidden document had unsaved changes it's left running, and `inventor_status` says which.
 - **Calls hang**: a dialog is probably open in Inventor. Close it.
 - **`capture_view` gives a BMP or fails**: install Pillow (`pip install pillow`; it's in the default dependencies).
 - **STEP/PDF export writes nothing**: the matching translator add-in is disabled in Inventor (Tools → Add-In Manager).

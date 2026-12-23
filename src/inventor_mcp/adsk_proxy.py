@@ -12,6 +12,8 @@ server with both tool sets.
   can all use it; if another copy is mid-call we wait and retry.
 * Cached tool list: the tool list is saved under %LOCALAPPDATA%\\inventor-mcp, so
   the tools are still listed when the link is busy at startup.
+* Retried: if they can't be listed at startup (Inventor isn't running yet), a background
+  task tries again once it is, and tells the client its tool list changed.
 * Optional: if the exe isn't found (older Inventor, Inventor LT/RO) or doesn't answer,
   the server starts with its own tools only.
 * Serialized: every forwarded call first takes the COM thread (see
@@ -36,12 +38,14 @@ import locale
 import os
 import sys
 import tempfile
-from contextlib import asynccontextmanager
+import weakref
+from contextlib import asynccontextmanager, suppress
 from typing import Any, Callable
 
 import anyio
 
 from ._env import env_flag
+from .installer import inventor_running
 
 # Autodesk tools that duplicate one of ours; ours stay (mm units, '/' occurrence paths).
 DUPLICATES = {
@@ -87,6 +91,10 @@ DESCRIPTION_PREFIX = (
 
 # Shown by inventor_status.
 STATUS: dict[str, Any] = {"enabled": False, "exe": None, "tools": [], "error": None}
+
+RETRY_S = 15.0       # how often to look for Inventor when the tools couldn't be listed at startup
+RETRY_MAX_S = 300.0  # doubles up to this while Inventor runs but its MCP server doesn't answer
+_CONNECTIONS: Any = weakref.WeakSet()   # clients to tell when the tool list changes
 
 
 def find_exe() -> str | None:
@@ -192,6 +200,52 @@ async def _load_tool_list(exe: str) -> tuple[list[Any], str]:
         raise
 
 
+def watch_clients(server: Any) -> None:
+    """Advertise that the tool list can change, and remember who to tell. SDK 2.x only; call before serving."""
+    from mcp.server.lowlevel.server import NotificationOptions
+
+    low = server._lowlevel_server
+    options = low.create_initialization_options
+    low.create_initialization_options = lambda: options(NotificationOptions(tools_changed=True))
+
+    async def remember(ctx, call_next):
+        if ctx.method == "initialize":
+            _CONNECTIONS.add(ctx.session._connection)
+        return await call_next(ctx)
+
+    server.middleware.append(remember)
+
+
+async def _announce(server: Any) -> None:
+    from mcp.shared.subscriptions import ToolsListChanged
+
+    await server._subscriptions.publish(ToolsListChanged())   # clients on the 2026-07-28 protocol
+    for c in list(_CONNECTIONS):                              # older ones
+        await c.send_tool_list_changed()
+
+
+async def _keep_trying(server: Any, load: Callable[[], Any]) -> None:
+    delay = RETRY_S
+    while True:
+        await asyncio.sleep(delay)
+        try:
+            if not await asyncio.to_thread(inventor_running):
+                delay = RETRY_S
+                continue
+            await load()
+        except Exception as exc:
+            _failed(exc)
+            delay = min(delay * 2, RETRY_MAX_S)
+            continue
+        await _announce(server)
+        return
+
+
+def _failed(exc: Exception) -> None:
+    STATUS["error"] = (f"could not list Autodesk's Inventor MCP tools: {exc} "
+                       "(trying again in the background while Inventor is running)")
+
+
 @asynccontextmanager
 async def mounted(
     server: Any,
@@ -202,20 +256,31 @@ async def mounted(
     sdk2: bool,
 ):
     """Lifespan helper: register Autodesk's tools (nothing stays connected)."""
+    retry = None
     if sdk2 and env_flag("INVENTOR_MCP_ADSK", True):
         exe = find_exe()
         STATUS["exe"] = exe
         if exe is None:
             STATUS["error"] = "InvMcpStdio.exe not found (needs Inventor 2027.2 Professional or newer)"
         else:
-            try:
+            async def load():
                 listed, source = await _load_tool_list(exe)
                 _register(server, exe, listed, bridge, await_with_budget, budget, scripting_enabled)
                 STATUS["source"] = source
+
+            try:
+                await load()
             except Exception as exc:
-                STATUS["error"] = f"could not list Autodesk's Inventor MCP tools: {exc}"
+                _failed(exc)
                 print(f"inventor-mcp: {STATUS['error']}", file=sys.stderr)
-    yield
+                retry = asyncio.create_task(_keep_trying(server, load))
+    try:
+        yield
+    finally:
+        if retry:
+            retry.cancel()
+            with suppress(asyncio.CancelledError):
+                await retry
 
 
 def _register(server, exe, listed, bridge, await_with_budget, budget, scripting_enabled):

@@ -14,6 +14,7 @@ Conventions exposed to the model:
 # NOTE: no `from __future__ import annotations` here. Tool signatures are re-wrapped
 # in inventor_tool(), and the SDK needs real (not string) annotations to build schemas.
 import asyncio
+import base64
 import inspect
 import io
 import json
@@ -29,7 +30,7 @@ from typing import Any, Literal, Optional, Union
 try:  # MCP Python SDK 2.x
     from mcp.server.mcpserver import Image, MCPServer as _Server
     from mcp.server.mcpserver.exceptions import ToolError
-    from mcp_types import ToolAnnotations
+    from mcp_types import Icon, ToolAnnotations
 
     _SDK2 = True
 except ImportError:  # SDK 1.x
@@ -93,11 +94,24 @@ async def _lifespan(_server):
     async with adsk_proxy.mounted(
         mcp, bridge, _await_with_budget, CALL_BUDGET_S, SCRIPTING_ENABLED, _SDK2
     ):
-        yield {}
+        watch = asyncio.create_task(bridge.watch_window())
+        try:
+            yield {}
+        finally:
+            watch.cancel()
+
+
+def _icon() -> dict[str, Any]:
+    if not _SDK2:   # older 1.x servers don't take icons
+        return {}
+    with open(os.path.join(os.path.dirname(__file__), "icon.png"), "rb") as f:
+        src = "data:image/png;base64," + base64.b64encode(f.read()).decode()
+    return {"icons": [Icon(src=src, mime_type="image/png", sizes=["256x256"])]}
 
 
 mcp = _Server(
     "inventor",
+    **_icon(),
     lifespan=_lifespan,
     instructions=(
         "Tools for a live Autodesk Inventor session. Units: mm, degrees, kg. "
@@ -139,6 +153,8 @@ mcp = _Server(
         "or MeasureTools sweeps over assemblies."
     ),
 )
+if _SDK2:
+    adsk_proxy.watch_clients(mcp)
 bridge = InventorBridge()
 
 
@@ -210,7 +226,8 @@ def _busy_status(busy: list) -> dict[str, Any]:
     }
 
 
-def inventor_tool(fn=None, *, retry: bool = False, read_only: bool = False, destructive: bool = False):
+def inventor_tool(fn=None, *, retry: bool = False, read_only: bool = False, destructive: bool = False,
+                  launch: bool = True):
     """Register ``fn(app, **kwargs)`` as an MCP tool that runs on the COM thread.
 
     retry=True: the tool is read-only or idempotent, so the whole call may be re-run when
@@ -218,9 +235,10 @@ def inventor_tool(fn=None, *, retry: bool = False, read_only: bool = False, dest
     read_only / destructive: tool annotations clients use to decide what needs approval.
     read_only means the model and files are untouched; destructive means it deletes,
     overwrites or discards something.
+    launch=False: don't start Inventor for this; ``app`` is None when it isn't running.
     """
     if fn is None:
-        return lambda f: inventor_tool(f, retry=retry, read_only=read_only, destructive=destructive)
+        return lambda f: inventor_tool(f, retry=retry, read_only=read_only, destructive=destructive, launch=launch)
     sig = inspect.signature(fn)
     params = list(sig.parameters.values())[1:]  # drop `app`
 
@@ -235,7 +253,7 @@ def inventor_tool(fn=None, *, retry: bool = False, read_only: bool = False, dest
                 f"job_result('{jid}') or inventor_status, or ask the user to check Inventor. "
                 "No new calls until it finishes."
             )
-        fut = asyncio.ensure_future(bridge.call(fn, _retry_whole=retry, **kwargs))
+        fut = asyncio.ensure_future(bridge.call(fn, _retry_whole=retry, _launch=launch, **kwargs))
         return await _await_with_budget(fut, fn.__name__, CALL_BUDGET_S)
 
     wrapper.__name__ = fn.__name__
@@ -257,7 +275,12 @@ def inventor_tool(fn=None, *, retry: bool = False, read_only: bool = False, dest
     return fn
 
 
+READ_ONLY_TOOLS: set[str] = set()   # `inventor-mcp install` offers to pre-allow these in Claude Code
+
+
 def _add_tool(fn, name: str, doc: Optional[str], annotations: Any) -> None:
+    if annotations.model_dump(by_alias=True)["readOnlyHint"]:   # SDK 1.x and 2.x name the attribute differently
+        READ_ONLY_TOOLS.add(name)
     try:
         # plain JSON text results; no output schemas to keep in sync
         mcp.add_tool(fn, name=name, description=doc, annotations=annotations, structured_output=False)
@@ -540,11 +563,19 @@ def json_value(v: Any) -> Any:
 # ---------------------------------------------------------------------------
 # session & documents
 # ---------------------------------------------------------------------------
-@inventor_tool(retry=True, read_only=True)
+@inventor_tool(retry=True, read_only=True, launch=False)
 def inventor_status(app):
-    """Check the Inventor connection: version, active document, open document count."""
+    """Check the Inventor connection: version, active document, open document count. Doesn't start Inventor."""
+    left_open = {} if not bridge.left_open else {"warning": (
+        "The user closed an Inventor window while these hidden documents had unsaved changes, so that Inventor is still "
+        f"running with no window: {', '.join(bridge.left_open)}. Tell the user; ending it in Task Manager discards them.")}
+    if app is None:
+        return {"connected": False, "scripting_enabled": SCRIPTING_ENABLED, **left_open,
+                "message": "Inventor isn't running. " + ("The next tool that needs it will start it."
+                                                         if bridge.launch_if_missing else "Ask the user to start it.")}
     active = app.ActiveDocument
     return {
+        **left_open,
         "connected": True,
         "version": safe(lambda: app.SoftwareVersion.DisplayVersion),
         "project": safe(lambda: app.DesignProjectManager.ActiveDesignProject.FullFileName),
@@ -1414,6 +1445,10 @@ def apply_lightening_pockets(app, plan_id: str, replace_existing: bool = True):
         auto = _shaper(app)
         if auto is None:
             raise InventorError("The Shaper add-in that made this plan isn't loaded any more. Plan again.")
+        if not replace_existing:   # Shaper always replaces
+            cd = resolve_document(app, plan["path"], (K_PART,)).ComponentDefinition
+            if existing := pocketing._existing_pocket_features(cd):
+                raise InventorError(f"Part already has {[f.Name for f in existing]}; pass replace_existing=True to replace them.")
         return _shaper_json(auto.ApplyPockets(plan_id))
     previous = app.ActiveDocument
     doc = open_for_edit(app, resolve_document(app, plan["path"], (K_PART,)))

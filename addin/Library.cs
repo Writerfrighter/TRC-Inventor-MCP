@@ -4,6 +4,7 @@
 
 using System;
 using System.Collections.Generic;
+using System.Globalization;
 using System.IO;
 using System.Linq;
 using System.Text.Json;
@@ -32,23 +33,92 @@ namespace ShaperAddIn
         public Dims dims
         {
             get => _dims;
-            set { _dims = value; _title = null; _hay = null; }
+            set { _dims = value; _title = null; _text = null; }
         }
 
-        string _hay, _title;
+        string _title;
+        SearchText _text;
         [JsonIgnore] public string Title => _title ??= Names.Title(this);
 
-        // Search text: readable name, file name, SKU, vendor, type, folder; "14 mm" also as "14mm".
-        [JsonIgnore]
-        public string Haystack => _hay ??= Hay();
-
-        string Hay()
-        {
-            string s = $"{Title} {sku} {name} {vendor} {type} {words} {path}".ToLowerInvariant();
-            s = Regex.Replace(s, @"[_\\/,()]", " ");
-            return " " + s + " " + Regex.Replace(s, @"(\d)\s+(mm|t|in)\b", "$1$2");
-        }
+        [JsonIgnore] internal SearchText Text => _text ??= new SearchText(this);
         [JsonIgnore] public bool Measured => dims?.box != null;
+    }
+
+    // What a search looks through: the title's words first, then file name, SKU, vendor, type and folder.
+    class SearchText
+    {
+        public readonly string Title, Sku;
+        public readonly string[] InTitle, Elsewhere;
+
+        public SearchText(Part p)
+        {
+            Title = Norm(p.Title);
+            Sku = Compact(p.sku);
+            InTitle = Split(Title);
+            Elsewhere = Split(Norm($"{p.sku} {p.name} {p.vendor} {p.type} {p.words} {Names.Rpm(p.sku)} {p.path}"));
+        }
+
+        public static string Compact(string s) => Regex.Replace(s.ToLowerInvariant(), "[^a-z0-9]", "");
+        public static string[] Split(string s) => s.Split(' ', StringSplitOptions.RemoveEmptyEntries);
+
+        static string Number(double d) => d.ToString("0.####", CultureInfo.InvariantCulture);
+        static double Num(string s) => double.Parse("0" + s, CultureInfo.InvariantCulture);
+
+        // One spelling for sizes, however they were typed: 1/2" = 0.500 in = .5in, 36 Tooth = 36T, M4 x 10 = m4 10.
+        public static string Norm(string s)
+        {
+            s = Regex.Replace(s, "(?<=[a-z])(?=[A-Z])", " ").ToLowerInvariant().Replace('_', ' ');
+            s = Regex.Replace(s, @"(?:(?<![\w.-])([1-9])[- ])?(?<![\w./])(\d{1,2})/(2|4|8|16|32|64)(?![\d/])",
+                m => Number(Num(m.Groups[1].Value) + Num(m.Groups[2].Value) / Num(m.Groups[3].Value)));
+            s = Regex.Replace(s, @"(?<![\w.])\d*\.\d+(?!\.?\d)", m => Number(Num(m.Value)));
+            s = Regex.Replace(s, @"(?<![\d.])0?(500|375)(?=\s*hex)|(?<=hex\s*)0?(500|375)(?!\d)", m => m.Value.EndsWith("500") ? "0.5" : "0.375");   // AndyMark, VEX: "500 Hex"
+            s = Regex.Replace(s, @"(?<=\d)\s*(?:inches|inch|in|""|\u201d)(?![a-z])", "in ");
+            s = Regex.Replace(s, @"(?<=\d)[\s-]*(?:tooth|teeth|t)(?![a-z])", "t ");
+            s = Regex.Replace(s, @"(?<=\d)[\s-]*(mm|dp|rpm)(?![a-z])", "$1 ");
+            s = Regex.Replace(s, @"(?<=\d(?:mm|in|t)?)\s*x\s*(?=[\d#])", " ");
+            s = Regex.Replace(s, @"[^a-z0-9.]+|(?<!\d)\.|\.(?!\d)", " ");
+            return Regex.Replace(s, " +", " ").Trim();
+        }
+
+        // 0 (no match) to 1. A word matches from its start: "neo" finds NEO, not "connector".
+        public double Score(string q) => Math.Max(Best(InTitle, q), 0.4 * Best(Elsewhere, q));
+
+        static double Best(string[] words, string q)
+        {
+            double best = 0;
+            for (int i = 0; i < words.Length && best < 1; i++)
+            {
+                string w = words[i];
+                if (w.StartsWith(q, StringComparison.Ordinal))
+                    // "14" is all of "14mm", but only the start of "144"
+                    best = Math.Max(best, w.Length == q.Length ? 1 : !char.IsDigit(q[^1]) ? 0.8 : char.IsLetter(w[q.Length]) ? 1 : 0.3);
+                else if (q.EndsWith("in") && q.Contains('.') && w.Length == q.Length - 2 && q.StartsWith(w, StringComparison.Ordinal))
+                    best = Math.Max(best, 0.8);   // 1/2" finds "1/2 hex"
+                else if (i > 0 && best < 0.7 && q.Length > words[i - 1].Length && q.StartsWith(words[i - 1], StringComparison.Ordinal)
+                         && (words[i - 1] + w).StartsWith(q, StringComparison.Ordinal))
+                    best = 0.7;   // "uchannel", "neo550"
+            }
+            return best;
+        }
+
+        // A typo: one letter wrong, missing, extra or swapped (two in long words).
+        public double Typo(string q) => Math.Max(InTitle.Any(w => Near(w, q)) ? 0.5 : 0, Elsewhere.Any(w => Near(w, q)) ? 0.2 : 0);
+
+        static bool Near(string a, string b)
+        {
+            int max = b.Length >= 8 ? 2 : 1;
+            if (Math.Abs(a.Length - b.Length) > max || a[0] != b[0]) return false;
+            var d = new int[a.Length + 1, b.Length + 1];
+            for (int i = 0; i <= a.Length; i++) d[i, 0] = i;
+            for (int j = 0; j <= b.Length; j++) d[0, j] = j;
+            for (int i = 1; i <= a.Length; i++)
+                for (int j = 1; j <= b.Length; j++)
+                {
+                    d[i, j] = Math.Min(Math.Min(d[i - 1, j], d[i, j - 1]) + 1, d[i - 1, j - 1] + (a[i - 1] == b[j - 1] ? 0 : 1));
+                    if (i > 1 && j > 1 && a[i - 1] == b[j - 2] && a[i - 2] == b[j - 1]) d[i, j] = Math.Min(d[i, j], d[i - 2, j - 2] + 1);
+                }
+            return d[a.Length, b.Length] <= max;
+        }
     }
 
     class IndexFile
@@ -285,19 +355,65 @@ namespace ShaperAddIn
 
         public string AbsPath(Part p) => Path.Combine(Root, p.path);
 
-        // Every word must start a word somewhere ("neo" finds NEO, not "connector").
-        // Exact SKU first, then names starting with the query, then shorter names.
+        // Other names for a word; one with spaces needs all its words.
+        static readonly Dictionary<string, string[]> Also = new()
+        {
+            ["bolt"] = new[] { "screw" }, ["shcs"] = new[] { "socket head" }, ["bhcs"] = new[] { "button head" },
+            ["locknut"] = new[] { "nylock", "nyloc" }, ["nylock"] = new[] { "nyloc", "locknut" }, ["nyloc"] = new[] { "nylock", "locknut" },
+            ["x60"] = new[] { "60" }, ["x44"] = new[] { "44" }, ["coupler"] = new[] { "coupling" }, ["axle"] = new[] { "shaft" },
+            ["compliant"] = new[] { "gecko" }, ["pdh"] = new[] { "power distribution hub" }, ["pdp"] = new[] { "power distribution panel" },
+        };
+
+        static double Score(SearchText t, string word)
+        {
+            double s = t.Score(word);
+            if (s < 0.4 && word.Length > 3 && word[^1] == 's' && word[^2] != 's') s = Math.Max(s, 0.9 * t.Score(word[..^1]));   // plural
+            if (s < 0.8 && Also.TryGetValue(word, out var others))
+                foreach (var o in others) s = Math.Max(s, 0.8 * SearchText.Split(o).Min(t.Score));
+            return s;
+        }
+
+        // True when the last search had no part with every word, so it returned the closest ones.
+        public bool ClosestOnly { get; private set; }
+
+        // Every word must match (sizes in any spelling, part numbers with or without dashes, other names,
+        // then typos). If no part has them all, the parts with the most. Best match first.
         public List<Part> Search(string query, string kind = "", int limit = 200, bool components = false)
         {
-            var pats = query.ToLowerInvariant().Split(' ', StringSplitOptions.RemoveEmptyEntries)
-                .Select(w => new Regex("[^a-z0-9]" + Regex.Escape(w))).ToList();
-            string q = query.Trim().ToLowerInvariant();
-            return Parts
-                .Where(p => (components || !p.component) && (kind == "" || p.type == kind)
-                            && pats.All(r => r.IsMatch(p.Haystack)))
-                .OrderBy(p => p.sku.ToLowerInvariant() != q)
-                .ThenBy(p => !p.Title.ToLowerInvariant().StartsWith(q) && !p.name.ToLowerInvariant().StartsWith(q))
-                .ThenBy(p => p.Title.Length)
+            ClosestOnly = false;
+            var shown = Parts.Where(p => (components || !p.component) && (kind == "" || p.type == kind)).ToList();
+            string q = SearchText.Norm(query), sku = SearchText.Compact(query), wants = KeywordType(query);
+            var words = SearchText.Split(q);
+            if (words.Length == 0) return shown.OrderBy(p => p.Title.Length).Take(limit).ToList();
+
+            var total = new double[shown.Count];
+            var matched = new int[shown.Count];
+            bool named = false;   // some word other than a number was found
+            foreach (var w in words)
+            {
+                var s = shown.Select(p => Score(p.Text, w)).ToArray();
+                if (w.Length > 3 && w.All(char.IsLetter) && !s.Any(x => x > 0)) s = shown.Select(p => p.Text.Typo(w)).ToArray();
+                named |= !char.IsDigit(w[0]) && s.Any(x => x > 0);
+                for (int i = 0; i < s.Length; i++)
+                    if (s[i] > 0) { total[i] += s[i]; matched[i]++; }
+            }
+            bool sizes = words.Any(w => char.IsDigit(w[0]));
+            bool isSku = sku.Length >= 4 && sku.Count(char.IsDigit) >= 4;
+            for (int i = 0; i < shown.Count; i++)
+            {
+                var t = shown[i].Text;
+                if (isSku && t.Sku.Contains(sku)) { matched[i] = words.Length; total[i] += t.Sku == sku ? 100 : 50; }
+                if (t.Title.StartsWith(q)) total[i] += 2;
+                else if (sizes && (" " + t.Title).Contains(" " + q)) total[i] += 1;   // "10-32", not a 10 and a 32
+                if (wants != "other" && shown[i].type == wants) total[i] += 1;
+            }
+            int need = matched.DefaultIfEmpty(0).Max();
+            if (need == 0 || (need < words.Length && !named)) return new List<Part>();
+            ClosestOnly = need < words.Length;
+            return Enumerable.Range(0, shown.Count).Where(i => matched[i] == need)
+                .OrderByDescending(i => Math.Round(total[i], 2)).ThenBy(i => shown[i].Title.Length).ThenBy(i => shown[i].Title, StringComparer.Ordinal).ThenBy(i => shown[i].path.Length)
+                .Select(i => shown[i])
+                .DistinctBy(p => p.sku == "" ? p.path : p.sku + "|" + p.name + "|" + p.Title, StringComparer.OrdinalIgnoreCase)   // copies of one product in several folders
                 .Take(limit).ToList();
         }
 

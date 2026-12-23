@@ -20,6 +20,7 @@ def load(name):
 def tidy(s):
     s = s.replace("\xa0", " ")   # REV writes "8&nbsp;Pack"
     s = re.sub(r"\s*[-(]?\s*\b\d+[- ]?(Pack|Pk)\b\)?", "", s, flags=re.I)   # pack sizes
+    s = re.sub(r"\s+Repair Service$", "", s)   # REV's page for a hub's SKU
     s = re.sub(r"^\s*-\s*|\s*-\s*$|[®™]", "", s)
     s = re.sub(r"\b(Screw|Nut|Block|Pulley|Beam|Bearing|Spacer|Standoff|Washer|Wheel|Gear)s\b", r"\1", s)
     return re.sub(r"\s+", " ", s).strip()
