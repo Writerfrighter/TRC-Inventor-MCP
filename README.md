@@ -4,23 +4,23 @@
 
 An MCP server that connects Claude, ChatGPT, Codex or any other MCP client to a **running Autodesk Inventor session** on Windows. It can open and inspect parts and assemblies, screenshot the viewport, edit parameters and iProperties, move, place and constrain components, check interference, and export STEP/STL/PDF.
 
-It talks to Inventor through its COM API from an ordinary Python process, so a crash in the server can't take Inventor down with it. The optional Shaper add-in is different: it runs inside Inventor, which makes the lightening-pocket tools faster, but a crash there could affect your Inventor session.
+It talks to Inventor through its COM API from an ordinary Python process, so a crash in the server can't take Inventor down with it. The optional Shaper add-in is different: it runs inside Inventor, which makes the lightening-pocket tools faster and adds auto-assembly, but a crash there could affect your Inventor session.
 
 ## Requirements
 
-- Windows with Autodesk Inventor installed (developed against the 2024–2027 API; nothing version-specific is used)
+- Windows with Autodesk Inventor installed (developed against the 2024–2027 API). The Shaper add-in needs Inventor 2025 or newer, and Autodesk's own tools need 2027.2 Professional
 - [uv](https://docs.astral.sh/uv/) on your `PATH` for the extension and plugin installs (`winget install astral-sh.uv`); it fetches Python 3.10+ and the dependencies on first launch. A manual install needs Python 3.10+ instead.
 
 ## Install
 
-Two commands in PowerShell install the server and the Shaper add-in, and register both with Claude Desktop and Claude Code:
+Two commands in PowerShell install the server and the Shaper add-in, and register the server with Claude Desktop and Claude Code:
 
 ```powershell
-uv tool install https://github.com/Writerfrighter/TRC-Inventor-MCP/releases/download/v0.6.0/inventor_mcp-0.6.0-py3-none-any.whl
+uv tool install https://github.com/Writerfrighter/TRC-Inventor-MCP/releases/download/v0.7.0/inventor_mcp-0.7.0-py3-none-any.whl
 inventor-mcp install
 ```
 
-No `uv` yet? Run `irm https://astral.sh/uv/install.ps1 | iex` first, then open a new PowerShell window. `inventor-mcp install` also finds old installs (a dev checkout registered with `uv run --directory` or a repo's `.venv`, the Claude Desktop extension, the Claude Code plugin, stale Shaper copies) and offers to remove them, keeping settings such as code execution. Shaper needs Inventor 2025 or newer; the MCP server itself also works with 2024. Add `--scripting` to turn on the tools that run Python and iLogic code. It never replaces another program's MCP server named `inventor`, and it backs up each config file it changes next to the original (`*.inventor-mcp.bak`). `inventor-mcp status` shows what's installed; `inventor-mcp uninstall` removes it. Restart Claude and Inventor afterwards.
+No `uv` yet? Run `irm https://astral.sh/uv/install.ps1 | iex` first, then open a new PowerShell window. `inventor-mcp install` also finds old installs (a dev checkout registered with `uv run --directory` or a repo's `.venv`, the Claude Desktop extension, the Claude Code plugin, stale Shaper copies) and offers to remove them, keeping settings such as code execution. Shaper needs Inventor 2025 or newer; the MCP server itself also works with 2024. Add `--scripting` to turn on the tools that run Python and iLogic code. It never replaces another program's MCP server named `inventor`, and it backs up each config file it changes next to the original (`*.inventor-mcp.bak`). `inventor-mcp status` shows what's installed; `inventor-mcp uninstall` removes it. Restart Claude and Inventor afterwards. If Windows blocks the `inventor-mcp` command, see [Troubleshooting](#troubleshooting).
 
 **Fewer permission prompts.** `inventor-mcp install` offers to let Claude Code run the tools that only look (`inventor_status`, `list_parameters`, `measure`, `capture_view` and so on) without asking each time. Anything that edits, saves, exports, deletes or runs code still asks. `--yes` accepts this too. The rules go in `~/.claude/settings.json`, and `uninstall` takes them out. Claude Desktop, and the Claude Code plugin install, keep their own permissions: choose "always allow" the first time each tool asks.
 
@@ -28,13 +28,13 @@ With Shaper loaded, the lightening-pocket tools run inside Inventor (about 4x fa
 
 Maintainers: `python scripts/build_release.py` builds and signs the add-in and writes the wheel to `dist/` (it needs Inventor installed, so it can't run in GitHub Actions).
 
-The other ways to install are below. Start Inventor first. If it isn't running, the server launches it (you can turn that off).
+The other ways to install are below. They don't include the Shaper add-in. Start Inventor first. If it isn't running, the first tool that needs it starts it (you can turn that off).
 
-Each release has three files: `inventor-mcp-<version>.mcpb` (Claude Desktop extension), `inventor-mcp-<version>.plugin` (Claude plugin, with the server and an `inventor-modeling` skill that teaches good modeling habits: design-intent dimensions, goBILDA/FRC hole patterns, checking each step) and `inventor-mcp-<version>-chatgpt.zip` (ChatGPT desktop / Codex plugin with the same skill). `python scripts/package.py` builds them locally into `dist/`.
+Besides the wheel above, each release has three files: `inventor-mcp-<version>.mcpb` (Claude Desktop extension), `inventor-mcp-<version>.plugin` (Claude plugin, with the server and two skills: `inventor-modeling` teaches good modeling habits such as design-intent dimensions, goBILDA/FRC hole patterns and checking each step, and `inventor-build-docs` makes illustrated BOMs and assembly guides) and `inventor-mcp-<version>-chatgpt.zip` (ChatGPT desktop / Codex plugin with the same skills). `python scripts/package.py` builds them locally into `dist/`.
 
 ### Claude Desktop
 
-Download `inventor-mcp-<version>.mcpb` from [Releases](https://github.com/Writerfrighter/TRC-Inventor-MCP/releases) and open it with Claude Desktop. Or install the `.plugin` file instead to get the modeling skill too: drop it into a Claude chat and accept the preview card. It asks for the same two options. The extension's settings page has two checkboxes: **Allow code execution** (off by default) and **Start Inventor if it isn't running**.
+Download `inventor-mcp-<version>.mcpb` from [Releases](https://github.com/Writerfrighter/TRC-Inventor-MCP/releases) and open it with Claude Desktop. Its settings page has two checkboxes: **Allow code execution** (off by default) and **Start Inventor if it isn't running** (on by default). Or install the `.plugin` file instead to get the skills too: drop it into a Claude chat and accept the preview card. It asks for the same two options.
 
 ### Claude Code
 
@@ -221,7 +221,7 @@ These come from reading existing Inventor MCP servers (see Credits) and Inventor
 - **One COM thread.** COM objects belong to the thread that created them, while MCP requests arrive on an async loop. Every call is queued onto a single dedicated thread, which also stops two requests from editing the model at once.
 - **Late binding.** Early-bound `win32com` wrappers type objects by their declared return type (e.g. `Document`) and hide members like `ComponentDefinition`. They also break when the `gen_py` cache goes stale after an Inventor upgrade. The server uses dynamic dispatch, and builds a typed wrapper only for methods with `[out]` parameters (`CreateGeometryProxy`).
 - **Busy retries, only where safe.** If Inventor rejects a call because it's recomputing or has a modal dialog open, read-only and repeat-safe tools retry with backoff. Tools that add or delete things don't, because part of the change may already be applied; they report the busy error so you can check the model first.
-- **Constraints by origin geometry.** Picking faces by name isn't reliable through the API. `add_origin_constraint` uses each component's origin planes and axes, which every part has and which don't change when the geometry does. For face-level constraints, select the faces in Inventor and use the scripting tool with `doc.SelectSet`.
+- **Constraints by origin geometry.** Picking faces by name isn't reliable through the API. `add_origin_constraint` uses each component's origin planes and axes, which every part has and which don't change when the geometry does. For face-level constraints, `add_face_constraint` finds each face from an occurrence and an approximate point, or from your selection.
 - **Readable errors.** Failures come back with the real reason, e.g. `No occurrence 'Shaft:3' under Turret:1. Available: Shaft:1, Shaft:2`, so Claude can correct itself.
 - **Sketch geometry from coordinates.** Chaining sketch entities through existing SketchPoints let Inventor's solver pull arcs off by millimetres. Entities are created from plain coordinates and their endpoints merged afterwards. Identical coordinates alone don't close a profile.
 - **Enum traps.** `kPlaneSurface` is 5890 (5891 is a cylinder), and `Plane.Normal` doesn't tell you which side of the plate a face is on, so faces are matched by being parallel and offset.
@@ -230,6 +230,7 @@ These come from reading existing Inventor MCP servers (see Credits) and Inventor
 ## Troubleshooting
 
 - **"Inventor is not running"**: start Inventor, or turn **Start Inventor if it isn't running** back on.
+- **"An Application Control policy has blocked this file"**: Smart App Control blocks the unsigned `inventor-mcp.exe` launcher that `uv` creates. Run the same commands through Python instead: `& "$(uv tool dir)\inventor-mcp\Scripts\python.exe" -m inventor_mcp install`. Claude isn't affected: `install` registers the server through Python.
 - **Plugin won't start (Claude Code, ChatGPT)**: check that `uv --version` works in a new terminal. The first launch downloads Python packages, so it can take a minute.
 - **Inventor stays in Task Manager after you close it**: the server's connection used to keep it running with no window. The server now quits it within about 15 seconds. If a hidden document had unsaved changes it's left running, and `inventor_status` says which.
 - **Calls hang**: a dialog is probably open in Inventor. Close it.
