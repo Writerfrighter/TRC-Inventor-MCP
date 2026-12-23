@@ -123,7 +123,9 @@ mcp = _Server(
         "geometry; prefer them over rebuilding features. Occurrence names look "
         "like 'Part:1'; use '/' to reach into sub-assemblies. To lighten a flat "
         "plate, call plan_lightening_pockets, show the user the preview, then "
-        "apply_lightening_pockets with the plan_id. Every sketch you create or edit must "
+        "apply_lightening_pockets with the plan_id. To fill an assembly's lined-up holes with "
+        "bearings, shafts, bolts, belts, gears and motors, call plan_auto_assembly, show the user "
+        "the plan, and call apply_auto_assembly only after they agree. Every sketch you create or edit must "
         "end fully dimensioned (Sketch.ConstraintStatus == 51713), except lightening-pocket "
         "sketches and data-driven geometry (computed by a simulation or fitted to data, e.g. a "
         "simulated ball path or dozens of loft sections), which stay undimensioned; mark those "
@@ -1478,6 +1480,42 @@ def remove_lightening_pockets(app, part: str):
     finally:
         if previous is not None:
             safe(lambda: previous.Activate())
+
+
+# ---------------------------------------------------------------------------
+# auto-assembly (Shaper's own planner; there is no Python version)
+# ---------------------------------------------------------------------------
+def _shaper_auto(app, entry: str, *args):
+    """Shaper's answer from one of its auto-assembly entry points."""
+    auto = _shaper(app)
+    if auto is None:
+        raise InventorError(
+            "Auto-assembly needs the Shaper add-in, and it isn't loaded in Inventor (or is a very old build). "
+            "Close Inventor, run `inventor-mcp install`, and start Inventor again. If it's already installed, "
+            "check that Shaper is loaded in Inventor's Add-In Manager.")
+    try:
+        answer = getattr(auto, entry)
+    except AttributeError:
+        raise InventorError(
+            "The Shaper add-in in Inventor is an older build without auto-assembly for chat. "
+            "Update this package, close Inventor, run `inventor-mcp install`, and start Inventor again.") from None
+    # late binding reads a method without arguments as a property, so it may have answered already
+    return _shaper_json(answer(*args) if callable(answer) else answer)
+
+
+# read_only: the assembly isn't touched. Previews can still write new part files (a cut shaft, a Content
+# Center screw), so `inventor-mcp install` doesn't pre-allow it (installer.allow_rules).
+@inventor_tool(retry=True, read_only=True)
+def plan_auto_assembly(app):
+    """Work out the bearings, shafts, bolts, spacers, belts, gears and motors that belong in the active assembly's lined-up holes, pitch circles and motor mounts (needs the Shaper add-in). Inserts nothing and leaves the assembly unchanged; it may create part files the plan needs, such as a shaft cut to length. Returns a plan_id and one line per insert: index, kind, title, note, used_by_default, parts (how many it adds) and error (why it can't be made). ALWAYS show the user the plan first: what would go in, what doesn't fit and why, and any ⚠ in the notes. Then wait for their OK before calling apply_auto_assembly; never apply in the same turn as planning. Only the newest plan can be applied."""
+    return _shaper_auto(app, "PlanAuto")
+
+
+# destructive isn't quite true (it only adds), but it keeps clients asking: nothing goes in without the user's OK
+@inventor_tool(destructive=True)
+def apply_auto_assembly(app, plan_id: str, lines: Optional[list[int]] = None):
+    """Insert a plan from plan_auto_assembly into the active assembly, as one undo step. Call this only after the user has seen that plan and agreed to it. lines: the line indexes to insert, when the user wants only some (default: every line with used_by_default). Lines can depend on each other: motor screws go with their motor, and shaft spacers leave room for the planned pulleys and gears. Refused if the assembly changed since planning, another one is active, or the plan was already applied: plan again and show the user the new plan. Closes Shaper's card if it's open. Returns what was inserted, what failed and why, what was left out, and overlaps; tell the user about all of them. Does not save the assembly; generated parts are copied to a 'Shaper Parts' folder beside it."""
+    return _shaper_auto(app, "ApplyAuto", plan_id, json.dumps(lines))
 
 
 # ---------------------------------------------------------------------------

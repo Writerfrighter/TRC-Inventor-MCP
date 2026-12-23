@@ -336,7 +336,8 @@ namespace ShaperAddIn
         }
 
         // Pulleys, gears and bearings placed on shafts (this auto run): back face, outward direction, width (cm).
-        public readonly Dictionary<string, (double[] Back, double[] Dir, double Len, bool Bearing)> OnShaft = new();
+        // Not readonly: a plan made from chat has its own (McpAuto).
+        public Dictionary<string, (double[] Back, double[] Dir, double Len, bool Bearing)> OnShaft = new();
 
         // Spacers filling a shaft between its two plates around the pulleys and gears on it: plate to part
         // and part to part, so nothing slides. Measured from the low plate's inside rim along s.N.

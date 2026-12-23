@@ -26,6 +26,7 @@ Use these first; reach for `run_inventor_script` only when nothing here fits, an
 | Repeat / mirror | `rectangular_pattern`, `circular_pattern`, `mirror_features` |
 | Edges | `fillet_edges`, `chamfer_edges` (edges picked by a point on them) |
 | Assembly | `add_face_constraint` (mate, flush, angle, axis_mate, insert), `add_joint`, `add_origin_constraint` |
+| Hardware for lined-up holes | `plan_auto_assembly`, show the user the plan, then `apply_auto_assembly` once they agree (needs Shaper) |
 | Check | `measure`, `get_physical_properties`, `check_interference`, `capture_view` |
 | Output | `export_parts` (STEP/STL, sheet-metal DXF), `export_document`, `create_drawing` |
 
