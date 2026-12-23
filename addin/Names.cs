@@ -20,8 +20,17 @@ namespace ShaperAddIn
         static readonly Dictionary<int, string> Ratios = new()
         {
             [1] = "1:1", [3] = "3.7:1", [5] = "5.2:1", [14] = "13.7:1", [19] = "19.2:1", [27] = "26.9:1",
-            [51] = "50.9:1", [71] = "71.2:1", [139] = "139:1", [188] = "188:1",
+            [51] = "50.9:1", [71] = "71.2:1", [100] = "99.5:1", [139] = "139:1", [188] = "188:1",
         };
+
+        // Output speeds as goBILDA lists them, so "312 rpm" finds the 19.2:1 motors.
+        static readonly Dictionary<int, int> Rpms = new()
+        {
+            [1] = 6000, [3] = 1620, [5] = 1150, [14] = 435, [19] = 312, [27] = 223, [51] = 117, [71] = 84, [100] = 60, [139] = 43, [188] = 30,
+        };
+
+        public static string Rpm(string sku) =>
+            Regex.Match(sku ?? "", @"^520[234]-\d{4}-(\d{4})$") is { Success: true } m && Rpms.TryGetValue(int.Parse(m.Groups[1].Value, Inv), out var r) ? $"{r} rpm" : "";
 
         // series -> name from the two number groups (a = middle, b = last). Series names from
         // goBILDA's own parts lists; the groups' meaning from their SKUs (e.g. 2106-4008-0400 is a

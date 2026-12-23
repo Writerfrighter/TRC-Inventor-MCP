@@ -11,7 +11,7 @@ lib.Parts = lib.Scan();
 Console.WriteLine($"scan {sw.Elapsed.TotalSeconds:0.0}s, {lib.Parts.Count} parts, {lib.Parts.Count(p => !p.component)} shown");
 string T(string rel) => lib.Parts.First(p => p.path.EndsWith(rel, StringComparison.OrdinalIgnoreCase)).Title;
 bool Hidden(string rel) => lib.Parts.First(p => p.path.EndsWith(rel, StringComparison.OrdinalIgnoreCase)).component;
-void Check(bool ok, string what) { Console.WriteLine((ok ? "ok   " : "FAIL ") + what); }
+void Check(bool ok, string what) { Console.WriteLine((ok ? "ok   " : "FAIL ") + what); if (!ok) Environment.ExitCode = 1; }
 Check(Calc.FreeRpm("NEO Brushless Motor V1.1") == 5676 && Calc.FreeRpm("NEO 550") == 11000 && Calc.FreeRpm("REV-21-1652 NEO Vortex") == 6784, "free rpm of NEO, NEO 550, Vortex");
 Check(Calc.FreeRpm("Yellow Jacket Planetary Motor, 19.2:1") == 6000 / 19.2 && Calc.FreeRpm("5203 Series, 312 RPM") == 312 && Calc.FreeRpm("Bracket") == null, "free rpm of goBILDA motors; none for a bracket");
 Check(T(@"1611-0514-0006.ipt") == "Flanged Ball Bearing, 6 mm ID x 14 mm OD, 5 mm thick", T(@"1611-0514-0006.ipt"));
@@ -39,6 +39,18 @@ Check(!Hidden(@"PCM.ipt"), "PCM shown");
 Check(lib.Search("6mm bearing").Any(p => p.sku == "1611-0514-0006"), "'6mm bearing' finds 1611-0514-0006");
 Check(lib.Search("rex shaft 40").Any(p => p.sku == "2106-4008-0400"), "'rex shaft 40' finds 2106-4008-0400");
 Check(lib.Search("m4 screw 10").Any(p => p.sku == "2800-0004-0010"), "'m4 screw 10' finds 2800-0004-0010");
+// what people type -> a word of the first result
+foreach (var (query, first) in new[] { ("kraken x60", "WCP-0940"), ("wcp0940", "WCP-0940"), ("211650", "REV-21-1650"), ("pdh", "REV-11-1850"),
+    ("control hub", "REV-31-1595"), ("312 rpm", "19.2:1"), ("yellowjacket", "Yellow Jacket"), ("1/2\" hex bearing", "217-3875"), ("0.5 hex bearing", "217-3875"),
+    ("1/2 hex shaft", "Hex 500"), ("4 inch wheel", "4 in Wheel"), ("4\" wheel", "4 in Wheel"), ("36 tooth pulley", "36T"), ("gt2 pulley", "GT2 2mm Pulley"),
+    ("uchannel", "Channel"), ("bearings", "Bearing"), ("nyloc", "Nyloc"), ("krakn", "Kraken"), ("sproket", "Sprocket"), ("mecanun", "Mecanum") })
+{
+    var hit = lib.Search(query).FirstOrDefault();
+    Check(hit != null && !lib.ClosestOnly && (hit.Title + " " + hit.sku).Contains(first), $"'{query}' -> {hit?.Title} {hit?.sku}");
+}
+Check(lib.Search("m4x10 screw").Take(2).All(p => p.Title.EndsWith("Screw, 10 mm")), "'m4x10 screw' finds the 10 mm M4 screws");
+Check(lib.Search("neo vortex").Count > 0 && lib.ClosestOnly, "'neo vortex' (not in the library) offers the closest");
+Check(lib.Search("zzqqx").Count == 0 && lib.Search("99999").Count == 0, "nonsense finds nothing");
 foreach (var (n, want) in new[] { ("36t x 9mm Wide Aluminum Pulley (GT2 3mm, 1/2\" Hex Bore)", ("GT2 3mm", 36)),
     ("5mm HTD Pitch Aluminum Hub Mount Timing Belt Pulley (14mm Bore, 24 Tooth)", ("HTD 5mm", 24)),
     ("12 Tooth GT2 3mm Pitch Pulley", ("GT2 3mm", 12)), ("Pulley_GT2_3mm_15T_8mm REX", ("GT2 3mm", 15)) })

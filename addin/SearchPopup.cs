@@ -17,6 +17,8 @@ namespace ShaperAddIn
         readonly Action<string> _say;
         readonly TextBox _box;
         readonly ListBox _list;
+        readonly Label _hint;
+        const string KeyHelp = "Enter place (follows your cursor) · ↑ ↓ choose · Esc close";
         readonly Dictionary<string, Image> _thumbs = new(StringComparer.OrdinalIgnoreCase);
         readonly HashSet<string> _loading = new(StringComparer.OrdinalIgnoreCase);
         readonly Font _name = Theme.F(9f, FontStyle.Bold);
@@ -51,15 +53,15 @@ namespace ShaperAddIn
                 Dock = DockStyle.Fill, BorderStyle = BorderStyle.None, BackColor = Theme.Bg, ForeColor = Theme.Text,
                 DrawMode = DrawMode.OwnerDrawFixed, ItemHeight = 46, IntegralHeight = false,
             };
-            var hint = new Label
+            _hint = new Label
             {
                 Dock = DockStyle.Bottom, Height = 22, ForeColor = Theme.Muted, Font = _meta, TextAlign = ContentAlignment.MiddleLeft,
-                Text = "Enter place (follows your cursor) · ↑ ↓ choose · Esc close",
+                Text = KeyHelp,
             };
             Controls.Add(_list);
             Controls.Add(new Panel { Dock = DockStyle.Top, Height = 6 });
             Controls.Add(boxWrap);
-            Controls.Add(hint);
+            Controls.Add(_hint);
 
             _box.TextChanged += (_, _) => Search();
             _list.DrawItem += DrawItem;
@@ -98,7 +100,10 @@ namespace ShaperAddIn
         void Search()
         {
             if (_core.Lib == null) return;
-            _hits = _core.Lib.Search(_box.Text, "", 40);
+            bool empty = _box.Text.Trim() == "";
+            _hits = empty ? _core.Recent() : _core.Lib.Search(_box.Text, "", 40);
+            _hint.Text = empty ? (_hits.Count > 0 ? "Recent parts · Enter place · ↑ ↓ choose · Esc close" : "Type a part name, size or SKU")
+                : _hits.Count == 0 ? "No parts found" : _core.Lib.ClosestOnly ? "No exact match, closest parts · Enter place" : KeyHelp;
             _list.BeginUpdate();
             _list.Items.Clear();
             foreach (var h in _hits) _list.Items.Add(h.Title);
