@@ -1,5 +1,22 @@
 # Changelog
 
+## Unreleased
+
+- Shaper's part search understands sizes however they're typed (`1/2" hex`, `0.5 hex`, `4 inch`, `36 tooth`, `m4x10`), part numbers without dashes, other names (`bolt`, `locknut`, `pdh`), goBILDA motor speeds (`312 rpm`) and typos. When nothing matches it shows the closest parts and says so. Copies of one product show once, and the search popup opens on your recent parts.
+- REV's Control, Driver and Pneumatic Hubs are no longer named "Repair Service" in Shaper.
+- Applying pockets checks every hole and edge of the plate first, and asks for a new plan if any moved. Before, a hole moved after planning could end up under a pocket. The Shaper add-in has the same fix.
+- When the Python planner refuses an outdated plan, the existing pockets are put back; they used to stay suppressed and renamed.
+- Closing Inventor's window now really closes it. The server's connection kept it running with no window, and later calls went to that hidden copy instead of the Inventor you opened next.
+- `inventor_status` no longer starts Inventor.
+- An icon, for the Claude Desktop extension, the ChatGPT / Codex plugin and clients that show MCP server icons.
+- Autodesk's tools (iLogic, Model States, ...) appear once Inventor is running, even if the server started first. They used to stay missing until you reconnected.
+- `inventor-mcp install` offers to let Claude Code run the read-only tools without asking each time. Tools that change anything still ask.
+- `install` leaves another program's MCP server named `inventor` alone, and keeps an old registration when you answer no.
+- Config backups keep the file as it was before the run, one per run, instead of a half-edited copy.
+- `install` moves a skill folder that differs from ours to `~/.claude/skills-replaced` instead of deleting it, and `uninstall` removes the skills it installed.
+- `apply_lightening_pockets(replace_existing=False)` is honoured with Shaper loaded; it used to replace the pockets anyway.
+- The Claude Desktop extension no longer includes the add-in's source, and releases have one `.mcpb` file instead of two.
+
 ## 0.6.0 (2026-12-22)
 
 - One package with the Shaper add-in inside, installed in two commands: `uv tool install <wheel>` then `inventor-mcp install`. It copies the signed add-in into Inventor's ApplicationPlugins and registers the server with Claude Desktop (including the store app's `Claude-Data` config folder) and Claude Code by absolute path, so nothing depends on `uv` being on Claude's `PATH`. It finds old installs (dev checkouts, the Desktop extension, the Claude Code plugin, stale Shaper copies and `.addin` files), removes what it safely can and keeps their settings. `inventor-mcp status` and `inventor-mcp uninstall` too. The skills are copied into Claude Code.

@@ -26,7 +26,7 @@ DIST = ROOT / "dist"
 
 SERVER_FILES = ["src/mcpb_entry.py", "pyproject.toml", "uv.lock", "README.md", "LICENSE", "SECURITY.md", "CHANGELOG.md"]
 SERVER_DIRS = ["src/inventor_mcp"]   # only the package: other folders under src/ are local work
-SKIP_PARTS = {"__pycache__", ".venv", "backups", "dist", ".git"}
+SKIP_PARTS = {"__pycache__", ".venv", "backups", "dist", ".git", "shaper_addin"}
 
 
 def _files(paths: list[str], dirs: list[str]) -> list[Path]:

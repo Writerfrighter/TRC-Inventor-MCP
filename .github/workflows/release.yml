@@ -21,7 +21,7 @@ jobs:
       - name: Validate and pack the Claude Desktop extension
         run: |
           npx -y @anthropic-ai/mcpb validate manifest.json
-          npx -y @anthropic-ai/mcpb pack . "inventor-mcp-${TAG}.mcpb"
+          npx -y @anthropic-ai/mcpb pack . "inventor-mcp-${TAG#v}.mcpb"
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
@@ -30,4 +30,4 @@ jobs:
       - name: Attach to the GitHub release
         run: |
           gh release view "$TAG" >/dev/null 2>&1 || gh release create "$TAG" --title "$TAG" --notes "See CHANGELOG.md"
-          gh release upload "$TAG" "inventor-mcp-${TAG}.mcpb" dist/*.plugin dist/*-chatgpt.zip --clobber
+          gh release upload "$TAG" "inventor-mcp-${TAG#v}.mcpb" dist/*.plugin dist/*-chatgpt.zip --clobber

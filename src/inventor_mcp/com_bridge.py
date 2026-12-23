@@ -16,13 +16,17 @@ import asyncio
 import contextlib
 import functools
 import os
+import re
+import subprocess
 import threading
 import time
+import winreg
 from concurrent.futures import ThreadPoolExecutor
 from typing import Any, Callable
 
 import pythoncom
 import win32com.client
+import win32gui
 from win32com.client import dynamic, gencache
 
 from ._env import env_flag
@@ -87,10 +91,67 @@ class InventorBridge:
             initializer=pythoncom.CoInitialize,
         )
         self._app: Any = None
+        self._hwnd = 0
+        self.left_open: list[str] = []   # unsaved documents in an Inventor whose window was closed
         self.launch_if_missing = env_flag("INVENTOR_MCP_LAUNCH", True)
 
     # --- runs on the COM thread -------------------------------------------------
-    def app(self) -> Any:
+    @staticmethod
+    def _active() -> Any:
+        """The Inventor registered with Windows, or None. One whose window was closed isn't registered."""
+        try:
+            raw = pythoncom.GetActiveObject("Inventor.Application")
+        except pythoncom.com_error:
+            return None
+        return dynamic.Dispatch(raw.QueryInterface(pythoncom.IID_IDispatch))
+
+    @staticmethod
+    def _start() -> None:
+        """Open Inventor as if from the Start menu.
+
+        One started through COM never exits when its window is closed, and a child process
+        could be killed along with this server. Explorer starts it as neither.
+        """
+        try:
+            clsid = winreg.QueryValue(winreg.HKEY_CLASSES_ROOT, r"Inventor.Application\CLSID")
+            command = winreg.QueryValue(winreg.HKEY_CLASSES_ROOT, rf"CLSID\{clsid}\LocalServer32")
+            exe = re.match(r'"?(.+?\.exe)', command, re.I)[1]
+        except (OSError, TypeError):
+            raise InventorError("Autodesk Inventor doesn't seem to be installed on this PC.") from None
+        subprocess.Popen(["explorer.exe", exe], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
+    def close_leftover(self) -> None:
+        """Quit the Inventor we're connected to if the user closed its window.
+
+        Our connection keeps the process running with no window, and letting go of the
+        connection doesn't end it. One with unsaved documents is left running and reported.
+        """
+        app = self._app
+        # no COM call while the window is there: Inventor may be busy or hung
+        if app is None or not self._hwnd or win32gui.IsWindowVisible(self._hwnd):
+            return
+        try:
+            if app.Visible:
+                return
+            active = self._active()
+            if active is not None and active.MainFrameHWND == self._hwnd:
+                return   # hidden on purpose by some other program
+            docs = app.Documents
+            unsaved = [d.DisplayName for d in (docs.Item(i) for i in range(1, docs.Count + 1)) if d.Dirty]
+            if unsaved:
+                self.left_open = unsaved
+            else:
+                app.Quit()
+        except pythoncom.com_error as exc:
+            if exc.args and exc.args[0] in _RETRYABLE:
+                return   # busy: look again later
+        except AttributeError:
+            pass   # already gone
+        self._app = None
+
+    def app(self, launch: bool = True) -> Any:
+        """The Inventor to work in. With launch=False, None when it isn't running."""
+        self.close_leftover()
         if self._app is not None:
             try:
                 _ = self._app.Caption  # cheap liveness probe
@@ -98,38 +159,40 @@ class InventorBridge:
             # pywin32's late binding reports a dead server (Inventor restarted) as AttributeError
             except (pythoncom.com_error, AttributeError):
                 self._app = None
-        try:
-            raw = pythoncom.GetActiveObject("Inventor.Application")
-            self._app = dynamic.Dispatch(raw.QueryInterface(pythoncom.IID_IDispatch))
-        except pythoncom.com_error:
+        self._hwnd = 0
+        self._app = self._active()
+        if self._app is None:
+            if not launch:
+                return None
             if not self.launch_if_missing:
                 raise InventorError(
                     "Autodesk Inventor is not running. Start Inventor and try again."
                 )
-            self._app = dynamic.Dispatch("Inventor.Application")
-            self._app.Visible = True
+            self._start()
             # Inventor needs a moment after launch before it accepts API calls.
-            for _ in range(120):
-                try:
-                    if self._app.Ready:
-                        break
-                except pythoncom.com_error:
-                    pass
+            for _ in range(240):
                 time.sleep(0.5)
+                try:
+                    self._app = self._active()
+                    if self._app is not None and self._app.Ready:
+                        break
+                except (pythoncom.com_error, AttributeError):
+                    pass
             else:
                 self._app = None
                 raise InventorError(
-                    "Inventor was launched but did not become ready within 60 s. "
+                    "Inventor was launched but did not become ready within 2 minutes. "
                     "Try again once it has finished starting."
                 )
+        self._hwnd = self._app.MainFrameHWND
         return self._app
 
-    def _run(self, fn: Callable[..., Any], kwargs: dict[str, Any], retry_whole: bool) -> Any:
+    def _run(self, fn: Callable[..., Any], kwargs: dict[str, Any], retry_whole: bool, launch: bool = True) -> Any:
         attempts = 10
         # Getting the app is read-only, so it is always safe to retry.
         for attempt in range(attempts):
             try:
-                app = self.app()
+                app = self.app(launch)
                 break
             except pythoncom.com_error as exc:
                 if exc.args and exc.args[0] in _RETRYABLE and attempt < attempts - 1:
@@ -157,12 +220,17 @@ class InventorBridge:
                 raise InventorError(msg) from exc
 
     # --- called from asyncio ------------------------------------------------------
-    async def call(self, fn: Callable[..., Any], /, *, _retry_whole: bool = True, **kwargs: Any) -> Any:
+    async def call(self, fn: Callable[..., Any], /, *, _retry_whole: bool = True, _launch: bool = True, **kwargs: Any) -> Any:
         loop = asyncio.get_running_loop()
         return await loop.run_in_executor(
-            self._pool, functools.partial(self._run, fn, kwargs, _retry_whole)
+            self._pool, functools.partial(self._run, fn, kwargs, _retry_whole, _launch)
         )
 
+    async def watch_window(self, every: float = 15.0) -> None:
+        """Quit an Inventor the user closed soon after they close it, not at the next tool call."""
+        while True:
+            await asyncio.sleep(every)
+            await asyncio.get_running_loop().run_in_executor(self._pool, self.close_leftover)
 
     @contextlib.asynccontextmanager
     async def exclusive(self):

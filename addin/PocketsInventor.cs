@@ -30,6 +30,7 @@ namespace ShaperAddIn
         public string Skipped;          // curve types we couldn't read
         public double[][] Frame;        // model-space images of sketch (0,0), (1mm,0), (0,1mm)
         public double[] Normal, Root;
+        public List<double[]> EdgePoints;   // a point (cm) on every edge of both faces, to notice a moved hole
         public double ThicknessMm, FaceAreaMm2, Density, MassG;
         public bool HadPockets;
     }
@@ -93,6 +94,17 @@ namespace ShaperAddIn
             throw new ShaperException("Couldn't find the plate's opposite face (is it a flat plate of uniform thickness?).");
         }
 
+        static List<double[]> EdgePoints(params Face[] faces) =>
+            faces.SelectMany(f => f.Edges.Cast<Edge>()).Select(e => V(e.PointOnEdge)).ToList();
+
+        // Same points in any order, within 0.01 mm.
+        static bool SamePoints(List<double[]> a, List<double[]> b)
+        {
+            static bool Covered(List<double[]> xs, List<double[]> ys) =>
+                xs.All(x => ys.Any(y => { var d = Sub(x, y); return Dot(d, d) < 1e-6; }));
+            return a.Count == b.Count && Covered(a, b) && Covered(b, a);
+        }
+
         static double[] Pt(SketchPoint sp) => new[] { Math.Round(sp.Geometry.X * 10, 6), Math.Round(sp.Geometry.Y * 10, 6) };
 
         static List<Coordinate> ArcPts(SketchArc a)
@@ -138,6 +150,7 @@ namespace ShaperAddIn
             try
             {
                 var (top, bottom, thickness) = PlateFaces(cd);
+                var edgePoints = EdgePoints(top, bottom);
                 var F = Pockets.F;
                 var segs = new List<Geometry>();
                 var loops = new List<Polygon>();
@@ -199,6 +212,7 @@ namespace ShaperAddIn
                     Skipped = skipped.Count > 0 ? string.Join(", ", skipped) : null,
                     Frame = frame,
                     Normal = V(((Plane)top.Geometry).Normal), Root = V(((Plane)top.Geometry).RootPoint),
+                    EdgePoints = edgePoints,
                     ThicknessMm = thickness * 10, FaceAreaMm2 = top.Evaluator.Area * 100,
                     Density = mp.Volume > 0 ? mp.Mass * 1000 / mp.Volume : 2.70,
                     MassG = mp.Mass * 1000,
@@ -389,8 +403,9 @@ namespace ShaperAddIn
                 if (DeletePockets(cd).Count > 0) doc.Update();   // replaced; the transaction keeps them if this fails
                 double massBefore = cd.MassProperties.Mass * 1000;
                 var face = MatchFace(cd, geo.Normal, geo.Root);
-                if (Math.Abs(face.Evaluator.Area * 100 - geo.FaceAreaMm2) > 0.005 * geo.FaceAreaMm2)
-                    throw new ShaperException("The plate's face changed since the preview; preview again.");
+                var (top, bottom, _) = PlateFaces(cd);
+                if (!SamePoints(EdgePoints(top, bottom), geo.EdgePoints))
+                    throw new ShaperException("The plate's holes or outline changed since the preview; preview again.");
 
                 var sk = cd.Sketches.Add(face);
                 sk.Name = PocketSketch;

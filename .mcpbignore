@@ -8,6 +8,9 @@ backups/
 dist/
 tests/
 scripts/
+addin/
+addin-test/
+src/inventor_mcp/shaper_addin/
 skills/
 .agents/
 .claude-plugin/

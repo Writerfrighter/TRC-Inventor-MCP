@@ -2,7 +2,8 @@
 
 install   copies the bundled Shaper add-in into Inventor's ApplicationPlugins, registers this
           package's server with Claude Desktop and Claude Code (by absolute path, so nothing
-          depends on PATH), copies the skills into Claude Code, and offers to remove old
+          depends on PATH), copies the skills into Claude Code, offers to let Claude Code
+          run the look-but-don't-change tools without asking, and offers to remove old
           registrations it finds: dev checkouts (`uv run --directory ...`, a repo's .venv),
           stale Shaper copies and .addin files. Things only the app can remove safely (a
           Claude Desktop extension, a Claude Code plugin) are listed with how to remove them.
@@ -31,6 +32,7 @@ PKG = Path(__file__).resolve().parent
 ADDIN_SRC = PKG / "shaper_addin"
 SKILLS_SRC = PKG / "skills"
 OURS = re.compile(r"inventor[_-]mcp", re.I)
+RUN = time.strftime("%Y%m%d%H%M%S")   # names this run's backups
 
 
 def _appdata() -> Path:
@@ -59,7 +61,7 @@ def is_ours(entry: dict) -> bool:
 
 
 def mentions_us(name: str, entry: dict) -> bool:
-    return name == NAME or bool(OURS.search(json.dumps(entry)))
+    return bool(OURS.search(name) or OURS.search(json.dumps(entry)))   # the name "inventor" alone could be anyone's
 
 
 # --------------------------------------------------------------------- where clients keep config
@@ -92,8 +94,9 @@ def read_json(p: Path) -> dict:
 
 def write_json(p: Path, data: dict) -> None:
     if p.exists():
-        backup = p.with_name(p.name + ".inventor-mcp.bak")
-        shutil.copy2(p, backup)
+        backup = p.with_name(f"{p.name}.{RUN}.inventor-mcp.bak")
+        if not backup.exists():   # one run writes a file several times: keep what was there before the first
+            shutil.copy2(p, backup)
     p.parent.mkdir(parents=True, exist_ok=True)
     tmp = p.with_name(p.name + ".tmp")
     tmp.write_text(json.dumps(data, indent=2), encoding="utf-8")
@@ -189,7 +192,9 @@ def find_old() -> list[Old]:
 
 # --------------------------------------------------------------------- install / uninstall
 def inventor_running() -> bool:
-    out = subprocess.run(["tasklist", "/fi", "imagename eq Inventor.exe"], capture_output=True, text=True).stdout
+    out = subprocess.run(["tasklist", "/fi", "imagename eq Inventor.exe"], capture_output=True, text=True,
+                         stdin=subprocess.DEVNULL,   # the server's stdin is the MCP pipe
+                         creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0)).stdout
     return "Inventor.exe" in out
 
 
@@ -198,14 +203,13 @@ def copy_addin() -> str:
         return "this package has no Shaper add-in (a source install): skipped"
     dest = addin_dir()
     dest.mkdir(parents=True, exist_ok=True)
-    stamp = time.strftime("%Y%m%d%H%M%S")
     for f in ADDIN_SRC.iterdir():
         target = dest / f.name
         if target.exists():
             try:
                 target.unlink()
             except OSError:   # loaded by a running Inventor: move it aside, it goes next time
-                target.rename(target.with_name(f"{target.name}.old{stamp}"))
+                target.rename(target.with_name(f"{target.name}.old{RUN}"))
         shutil.copy2(f, target)
     return f"Shaper add-in -> {dest}"
 
@@ -228,16 +232,61 @@ def register(scripting: bool | None, carry: dict[str, dict] | None = None) -> li
     for path, client in targets:
         data = read_json(path)
         servers = data.setdefault("mcpServers", {})
+        if NAME in servers and not is_ours(servers[NAME]):   # someone else's, or an old one the user kept
+            done.append(f"{client}: NOT registered, {path} already has another server named \"{NAME}\". "
+                        "Remove or rename it, then run install again.")
+            continue
         env = dict((servers.get(NAME) or {}).get("env") or (carry or {}).get(str(path)) or {})   # keep an old entry's settings
         if scripting is not None:
             env["INVENTOR_MCP_ENABLE_SCRIPTING"] = "1" if scripting else "0"
-        if not servers.get(NAME) or not is_ours(servers[NAME]) or servers[NAME].get("env", {}) != env:
+        if NAME not in servers or servers[NAME].get("env", {}) != env:
             servers[NAME] = server_entry(env)
             write_json(path, data)
         done.append(f"{client}: server \"{NAME}\" -> {sys.executable} -m inventor_mcp ({path})")
     if not targets:
         done.append("Claude Desktop and Claude Code not found: nothing registered")
     return done
+
+
+def code_settings() -> Path:
+    return _home() / ".claude" / "settings.json"
+
+
+def allow_rules() -> list[str]:
+    """Claude Code permission rules for the tools that only look."""
+    from .server import READ_ONLY_TOOLS
+    # capture_view only moves the camera. Planning pockets can briefly suppress the old ones and add a sketch.
+    tools = (READ_ONLY_TOOLS | {"capture_view"}) - {"plan_lightening_pockets"}
+    return [f"mcp__{NAME}__{t}" for t in sorted(tools)]
+
+
+def missing_rules() -> list[str]:
+    """Rules install can offer: only when the server Claude Code calls "inventor" is this one."""
+    if not is_ours((read_json(code_config()).get("mcpServers") or {}).get(NAME) or {}):
+        return []
+    have = (read_json(code_settings()).get("permissions") or {}).get("allow") or []
+    return [r for r in allow_rules() if r not in have]
+
+
+def allow_tools(rules: list[str]) -> None:
+    data = read_json(code_settings())
+    data.setdefault("permissions", {}).setdefault("allow", []).extend(rules)
+    write_json(code_settings(), data)
+
+
+def disallow_tools() -> list[str]:
+    data = read_json(code_settings())
+    allow = (data.get("permissions") or {}).get("allow") or []
+    keep = [r for r in allow if r not in allow_rules()]
+    if keep == allow:
+        return []
+    data["permissions"]["allow"] = keep
+    write_json(code_settings(), data)
+    return [f"removed the read-only tool permissions from {code_settings()}"]
+
+
+def _tree(d: Path) -> dict[str, bytes]:
+    return {f.relative_to(d).as_posix(): f.read_bytes() for f in d.rglob("*") if f.is_file()}
 
 
 def copy_skills() -> list[str]:
@@ -247,9 +296,31 @@ def copy_skills() -> list[str]:
     for s in SKILLS_SRC.iterdir():
         if (s / "SKILL.md").exists():
             dest = _home() / ".claude" / "skills" / s.name
-            shutil.rmtree(dest, ignore_errors=True)
-            shutil.copytree(s, dest)
+            if dest.exists() and _tree(dest) != _tree(s):   # an older version or the user's own edits: can't tell, so keep it
+                kept = _home() / ".claude" / "skills-replaced" / f"{s.name}-{RUN}"
+                kept.parent.mkdir(parents=True, exist_ok=True)
+                dest.rename(kept)
+                out.append(f"the previous {s.name} skill was different: moved to {kept}")
+            if not dest.exists():
+                shutil.copytree(s, dest)
             out.append(f"Claude Code skill {s.name} -> {dest}")
+    return out
+
+
+def remove_skills() -> list[str]:
+    out = []
+    for s in SKILLS_SRC.iterdir() if SKILLS_SRC.exists() else []:
+        dest = _home() / ".claude" / "skills" / s.name
+        if not dest.exists():
+            continue
+        if _tree(dest) != _tree(s):
+            out.append(f"left {dest} in place: it's not the copy this version installed")
+            continue
+        try:
+            shutil.rmtree(dest)
+            out.append(f"removed skill {dest}")
+        except OSError as e:
+            out.append(f"couldn't remove {dest} ({e})")
     return out
 
 
@@ -290,6 +361,8 @@ def cmd_status(_args) -> int:
         e = (read_json(path).get("mcpServers") or {}).get(NAME)
         state = "this install" if e and is_ours(e) else ("another copy" if e else "not registered")
         print(f"{path}: {state}")
+    if rules := missing_rules():
+        print(f"Claude Code still asks before {len(rules)} read-only tools: run install to allow them")
     old = find_old()
     print(f"old installs: {len(old) or 'none'}")
     _show_old(old)
@@ -315,13 +388,20 @@ def cmd_install(args) -> int:
     print(copy_addin())
     for line in register(args.scripting, carry) + copy_skills():
         print(line)
+    rules = missing_rules()
+    if rules:
+        print("These tools only look at your model (capture_view also moves the camera):")
+        print("  " + ", ".join(r.removeprefix(f"mcp__{NAME}__") for r in rules))
+        if _ask("Let Claude Code run them without asking each time?", args.yes):
+            allow_tools(rules)
+            print(f"allowed in {code_settings()}")
     print("Done. Restart Claude Desktop / Claude Code" + (" and Inventor." if inventor_running() else ".")
           + " The Shaper tab is in assemblies.")
     return 0
 
 
 def cmd_uninstall(args) -> int:
-    for line in unregister():
+    for line in disallow_tools() + unregister() + remove_skills():
         print(line)
     if addin_dir().exists() and _ask(f"Remove the Shaper add-in ({addin_dir()})?", args.yes):
         try:
@@ -342,7 +422,7 @@ def main(argv: list[str]) -> int:
     ap = argparse.ArgumentParser(prog="inventor-mcp")
     sub = ap.add_subparsers(dest="cmd", required=True)
     i = sub.add_parser("install", help="install the Shaper add-in and register the server with Claude")
-    i.add_argument("--yes", "-y", action="store_true", help="remove old installs without asking")
+    i.add_argument("--yes", "-y", action="store_true", help="remove old installs and allow the read-only tools in Claude Code without asking")
     g = i.add_mutually_exclusive_group()
     g.add_argument("--scripting", dest="scripting", action="store_true", default=None,
                    help="turn on the tools that run Python and iLogic code")

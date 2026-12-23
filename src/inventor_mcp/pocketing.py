@@ -927,6 +927,18 @@ def plate_faces(cd):
     raise RuntimeError("Couldn't find the plate's opposite face (is it a flat plate of uniform thickness?).")
 
 
+def _edge_points(faces):
+    """A point (cm) on every edge of the plate's faces: moves when a hole or the outline does."""
+    return [_vec(e.PointOnEdge) for f in faces for e in items(f.Edges)]
+
+
+def _same_points(a, b, tol=1e-3):
+    """Same points in any order, within tol (cm)."""
+    def covered(xs, ys):
+        return all(any(math.dist(x, y) < tol for y in ys) for x in xs)
+    return len(a) == len(b) and covered(a, b) and covered(b, a)
+
+
 def _pt(sp):
     g = sp.Geometry
     return (round(g.X * 10, 6), round(g.Y * 10, 6))
@@ -980,6 +992,7 @@ def read_plate(app, doc) -> dict[str, Any]:
         doc.Update()
     try:
         top, bottom, thickness = plate_faces(cd)
+        edge_points = _edge_points((top, bottom))
         sk = cd.Sketches.Add(top)
         try:
             for face in (top, bottom):
@@ -1025,6 +1038,7 @@ def read_plate(app, doc) -> dict[str, Any]:
         info = {
             "outer": outer, "holes": holes, "outer_arcs": outer_arcs, "skipped": skipped, "frame": frame,
             "normal": _vec(top.Geometry.Normal), "root": _vec(top.Geometry.RootPoint),
+            "edge_points": edge_points,
             "thickness_mm": thickness * 10, "face_area_mm2": top.Evaluator.Area * 100,
             "density_g_cm3": mp.Mass * 1000 / mp.Volume if mp.Volume else 2.70,
             "mass_g": mp.Mass * 1000,
@@ -1280,14 +1294,13 @@ def apply(app, doc, plan_id: str, replace_existing: bool = True) -> dict[str, An
         doc.Update()
     mass_before = cd.MassProperties.Mass * 1000
 
-    face = _match_face(cd, geo["normal"], geo["root"])
-    if abs(face.Evaluator.Area * 100 - geo["face_area_mm2"]) > 0.005 * geo["face_area_mm2"]:
-        raise RuntimeError("The plate's face changed since planning; plan again.")
-
-    sk = cd.Sketches.Add(face)
-    feature = None
+    sk = feature = None
     fillets: list = []
     try:
+        face = _match_face(cd, geo["normal"], geo["root"])
+        if not _same_points(_edge_points(plate_faces(cd)[:2]), geo["edge_points"]):
+            raise RuntimeError("The plate's holes or outline changed since planning; plan again.")
+        sk = cd.Sketches.Add(face)
         sk.Name = POCKET_SKETCH
         A = _frame_affine(app, sk, geo["frame"])
         pockets, circles = _transform_layout(layout, A)
@@ -1321,10 +1334,11 @@ def apply(app, doc, plan_id: str, replace_existing: bool = True) -> dict[str, An
                 feature.Delete()
             except Exception:
                 pass
-        try:
-            sk.Delete()
-        except Exception:
-            pass
+        if sk is not None:
+            try:
+                sk.Delete()
+            except Exception:
+                pass
         for name in old_sketches:
             try:
                 cd.Sketches.Item(name + " (old)").Name = name

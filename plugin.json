@@ -26,7 +26,10 @@
         "displayName": "Autodesk Inventor",
         "shortDescription": "Drive a live Inventor session on your PC",
         "longDescription": "Open and inspect parts and assemblies, edit parameters and iProperties, place, move and joint components, check interference, cut lightening pockets, and export STEP/STL/PDF. Runs locally on Windows next to Inventor; nothing is exposed to the internet.",
-        "developerName": "Noah Fang"
+        "developerName": "Noah Fang",
+        "brandColor": "#22C55E",
+        "composerIcon": "./src/inventor_mcp/icon.png",
+        "logo": "./src/inventor_mcp/icon.png"
       }
     }
   }
