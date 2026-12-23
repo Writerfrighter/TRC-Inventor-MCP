@@ -405,7 +405,7 @@ namespace ShaperAddIn
                 if (isSku && t.Sku.Contains(sku)) { matched[i] = words.Length; total[i] += t.Sku == sku ? 100 : 50; }
                 if (t.Title.StartsWith(q)) total[i] += 2;
                 else if (sizes && (" " + t.Title).Contains(" " + q)) total[i] += 1;   // "10-32", not a 10 and a 32
-                if (wants != "other" && shown[i].type == wants) total[i] += 0;
+                if (wants != "other" && shown[i].type == wants) total[i] += 1;
             }
             int need = matched.DefaultIfEmpty(0).Max();
             if (need == 0 || (need < words.Length && !named)) return new List<Part>();
