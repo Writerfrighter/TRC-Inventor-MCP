@@ -13,14 +13,15 @@ It talks to Inventor through its COM API from an ordinary Python process, so a c
 
 ## Install
 
-Two commands in PowerShell install the server and the Shaper add-in, and register the server with Claude Desktop and Claude Code:
+Paste this into PowerShell. It installs the server and the Shaper add-in, and registers the server with Claude Desktop and Claude Code:
 
 ```powershell
-uv tool install https://github.com/Writerfrighter/TRC-Inventor-MCP/releases/download/v0.7.0/inventor_mcp-0.7.0-py3-none-any.whl
-inventor-mcp install
+irm https://raw.githubusercontent.com/Writerfrighter/TRC-Inventor-MCP/main/install.ps1 | iex
 ```
 
-No `uv` yet? Run `irm https://astral.sh/uv/install.ps1 | iex` first, then open a new PowerShell window. `inventor-mcp install` also finds old installs (a dev checkout registered with `uv run --directory` or a repo's `.venv`, the Claude Desktop extension, the Claude Code plugin, stale Shaper copies) and offers to remove them, keeping settings such as code execution. Shaper needs Inventor 2025 or newer; the MCP server itself also works with 2024. Add `--scripting` to turn on the tools that run Python and iLogic code. It never replaces another program's MCP server named `inventor`, and it backs up each config file it changes next to the original (`*.inventor-mcp.bak`). `inventor-mcp status` shows what's installed; `inventor-mcp uninstall` removes it. Restart Claude and Inventor afterwards. If Windows blocks the `inventor-mcp` command, see [Troubleshooting](#troubleshooting).
+Restart Claude and Inventor afterwards. Run the same line again to update; close Claude and Inventor first. It runs [install.ps1](install.ps1), which installs `uv` if you don't have it, downloads the latest release and runs `inventor-mcp install`.
+
+`inventor-mcp install` finds old installs (a dev checkout registered with `uv run --directory` or a repo's `.venv`, the Claude Desktop extension, the Claude Code plugin, stale Shaper copies) and offers to remove them, keeping settings such as code execution. Shaper needs Inventor 2025 or newer; the MCP server itself also works with 2024. Run `inventor-mcp install --scripting` to turn on the tools that run Python and iLogic code. It never replaces another program's MCP server named `inventor`, and it backs up each config file it changes next to the original (`*.inventor-mcp.bak`). `inventor-mcp status` shows what's installed; `inventor-mcp uninstall` removes it. If Windows blocks the `inventor-mcp` command, see [Troubleshooting](#troubleshooting).
 
 **Fewer permission prompts.** `inventor-mcp install` offers to let Claude Code run the tools that only look (`inventor_status`, `list_parameters`, `measure`, `capture_view` and so on) without asking each time. Anything that edits, saves, exports, deletes or runs code still asks. `--yes` accepts this too. The rules go in `~/.claude/settings.json`, and `uninstall` takes them out. Claude Desktop, and the Claude Code plugin install, keep their own permissions: choose "always allow" the first time each tool asks.
 
@@ -30,7 +31,7 @@ Maintainers: `python scripts/build_release.py` builds and signs the add-in and w
 
 The other ways to install are below. They don't include the Shaper add-in. Start Inventor first. If it isn't running, the first tool that needs it starts it (you can turn that off).
 
-Besides the wheel above, each release has three files: `inventor-mcp-<version>.mcpb` (Claude Desktop extension), `inventor-mcp-<version>.plugin` (Claude plugin, with the server and two skills: `inventor-modeling` teaches good modeling habits such as design-intent dimensions, goBILDA/FRC hole patterns and checking each step, and `inventor-build-docs` makes illustrated BOMs and assembly guides) and `inventor-mcp-<version>-chatgpt.zip` (ChatGPT desktop / Codex plugin with the same skills). `python scripts/package.py` builds them locally into `dist/`.
+Besides the wheel that `install.ps1` uses, each release has three files: `inventor-mcp-<version>.mcpb` (Claude Desktop extension), `inventor-mcp-<version>.plugin` (Claude plugin, with the server and two skills: `inventor-modeling` teaches good modeling habits such as design-intent dimensions, goBILDA/FRC hole patterns and checking each step, and `inventor-build-docs` makes illustrated BOMs and assembly guides) and `inventor-mcp-<version>-chatgpt.zip` (ChatGPT desktop / Codex plugin with the same skills). `python scripts/package.py` builds them locally into `dist/`.
 
 ### Claude Desktop
 
@@ -230,7 +231,7 @@ These come from reading existing Inventor MCP servers (see Credits) and Inventor
 ## Troubleshooting
 
 - **"Inventor is not running"**: start Inventor, or turn **Start Inventor if it isn't running** back on.
-- **"An Application Control policy has blocked this file"**: Smart App Control blocks the unsigned `inventor-mcp.exe` launcher that `uv` creates. Run the same commands through Python instead: `& "$(uv tool dir)\inventor-mcp\Scripts\python.exe" -m inventor_mcp install`. Claude isn't affected: `install` registers the server through Python.
+- **"An Application Control policy has blocked this file"**: Smart App Control blocks the unsigned `inventor-mcp.exe` launcher that `uv` creates. The install line above and Claude itself don't use it. For the other commands, go through Python: `& "$(uv tool dir)\inventor-mcp\Scripts\python.exe" -m inventor_mcp status` (or `uninstall`, `install --scripting`).
 - **Plugin won't start (Claude Code, ChatGPT)**: check that `uv --version` works in a new terminal. The first launch downloads Python packages, so it can take a minute.
 - **Inventor stays in Task Manager after you close it**: the server's connection used to keep it running with no window. The server now quits it within about 15 seconds. If a hidden document had unsaved changes it's left running, and `inventor_status` says which.
 - **Calls hang**: a dialog is probably open in Inventor. Close it.

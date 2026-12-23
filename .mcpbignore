@@ -8,6 +8,7 @@ backups/
 dist/
 tests/
 scripts/
+install.ps1
 addin/
 addin-test/
 src/inventor_mcp/shaper_addin/
