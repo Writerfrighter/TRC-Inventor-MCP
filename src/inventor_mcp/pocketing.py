@@ -8,15 +8,16 @@ How a pocket is built, and why:
   1. A triangular lattice is laid over the plate. Each cell is shrunk by half a web so
      neighbouring pockets are separated by one web width.
   2. Cells are clipped to the "allowed region": the plate inset by an edge margin, minus
-     keep-out circles around holes (a wider one around big openings such as a turret
-     bearing track), minus "spokes" that tie each hole into nearby lattice nodes so no
-     hole is left hanging on a thin neck.
+     keep-out circles around big openings such as a turret bearing track, and trimmed
+     straight around small holes, so each sits in a solid pad.
   3. The clipped shape is eroded by the corner radius and dilated back with *mitre*
      joins. That removes slivers and spikes a cutter couldn't reach, and leaves sharp
      corners that are guaranteed to accept a fillet of that radius.
   4. Inventor gets the sharp outline (lines + exact keep-out arcs), cuts it through, and
      a real 3D fillet feature rounds the vertical pocket corners. Corners stay editable
      in Inventor instead of being baked into the sketch.
+
+This is the "uniform" style. "spokes" (ribs from hole to hole) is only in the Shaper add-in: addin/Ribs.cs.
 
 Lessons baked in from doing this by hand:
   * SurfaceTypeEnum.kPlaneSurface is 5890 (5891 is a cylinder).
@@ -87,10 +88,6 @@ class PocketSettings:
     corner_radius: float = 3.2       # pocket corner fillet (1/8" bit = 1.59 mm min)
     min_width: float = 12.0          # drop pockets narrower than this
     min_area: float = 200.0          # drop pockets smaller than this (mm^2)
-    style: str = "uniform"           # "uniform": pockets trimmed straight around holes
-                                     # "spokes": pockets wrap holes, holes tied in by spokes
-    support_holes: bool = True       # (spokes style) tie holes into the truss with spokes
-    spokes_per_hole: int = 3
     cell_sizes: Optional[list] = None
     angles: Optional[list] = None    # truss rotations to try (deg); default 0 and 30
     pocket_penalty: float = 25.0     # prefer fewer, larger pockets (mm^2 per pocket)
@@ -173,34 +170,28 @@ def group_rows(circles, tol=0.05, min_count=3, max_gap=12.0):
     return rows, [circles[k] for k in left]
 
 
-def keepouts(outer, holes, s: PocketSettings, subtract_small_circles: bool = True):
-    """Allowed region, exact keep-out circles, holes that need support, small keep-outs.
+def keepouts(outer, holes, s: PocketSettings):
+    """Allowed region, exact keep-out circles, small keep-outs.
 
-    With subtract_small_circles=False the small round holes are left out of the region
-    (the uniform style trims pockets around them with straight cuts instead)."""
+    Small holes are left out of the region: pockets are trimmed around them with straight cuts."""
     region = outer.buffer(-s.edge_margin, join_style="mitre")
-    zones, circles, anchors, small = [], [], [], []
+    zones, circles, small = [], [], []
     for h in holes:
         big = h.area > s.opening_area
         k = s.opening_margin if big else s.hole_margin
         c = as_circle(h)
         if c:
             R = c[2] + k
-            if big or subtract_small_circles:
+            if big:
                 zones.append(Point(c[0], c[1]).buffer(R, quad_segs=64))
                 circles.append((c[0], c[1], R))
             else:
                 small.append((c[0], c[1], R))
-            if not big:
-                anchors.append((c[0], c[1], R))
         else:
-            if big or subtract_small_circles:
+            if big:
                 zones.append(h.buffer(k, quad_segs=32))
             else:
                 small.append(h.buffer(k, quad_segs=32))   # trimmed straight, like round holes
-            if not big:
-                cc = h.centroid
-                anchors.append((cc.x, cc.y, math.sqrt(h.area / math.pi) + k))
     if zones:
         region = region.difference(unary_union(zones))
     if small:
@@ -209,11 +200,11 @@ def keepouts(outer, holes, s: PocketSettings, subtract_small_circles: bool = Tru
         polys = [k for k in small if not isinstance(k, tuple)]
         rows, singles = group_rows(circ, max_gap=s.min_width)
         small = rows + singles + polys
-    return region, circles, anchors, small
+    return region, circles, small
 
 
 def lattice(bounds, side, angle_deg, ox, oy, cx, cy):
-    """Triangular lattice: (cells, nodes), rotated about (cx, cy)."""
+    """Triangular lattice, rotated about (cx, cy)."""
     h = side * math.sqrt(3) / 2
     minx, miny, maxx, maxy = bounds
     R = math.hypot(maxx - minx, maxy - miny) / 2 + 2 * side
@@ -226,45 +217,18 @@ def lattice(bounds, side, angle_deg, ox, oy, cx, cy):
         y = oy + j * h
         return (cx + x * ca - y * sa, cy + x * sa + y * ca)
 
-    cells, nodes = [], []
+    cells = []
     for j in range(-m, m + 1):
         for i in range(-n - m, n + m + 1):
             a = P(i, j)
             if abs(a[0] - cx) > R + side or abs(a[1] - cy) > R + side:
                 continue
-            nodes.append(a)
             b, c, d = P(i + 1, j), P(i, j + 1), P(i + 1, j + 1)
             cells.append(Polygon((a, b, c)))
             cells.append(Polygon((b, d, c)))
-    return cells, nodes
+    return cells
 
 
-def spokes(anchors, nodes, outer, side, s: PocketSettings):
-    """Strips from each hole to its nearest lattice nodes, spread at least 75 deg apart."""
-    if not s.support_holes or not anchors:
-        return None
-    inside = prep(outer)
-    nodes = [q for q in nodes if inside.contains(Point(q))]
-    strips = []
-    for hx, hy, rk in anchors:
-        cand = sorted(nodes, key=lambda q: math.hypot(q[0] - hx, q[1] - hy))
-        chosen = []
-        for nx, ny in cand:
-            d = math.hypot(nx - hx, ny - hy)
-            if d > 1.6 * side + rk:
-                break
-            ang = math.atan2(ny - hy, nx - hx)
-            if any(abs((ang - a + math.pi) % (2 * math.pi) - math.pi) < math.radians(75) for a in chosen):
-                continue
-            chosen.append(ang)
-            if d > rk * 0.8:
-                strips.append(LineString([(hx, hy), (nx, ny)]).buffer(s.web / 2, cap_style="flat"))
-            if len(chosen) >= s.spokes_per_hole:
-                break
-    return unary_union(strips) if strips else None
-
-
-@lru_cache(maxsize=8192)
 def _halfplanes(opts, L=1e5):
     """Polygons for {x : side * (n . x - bound) >= 0}, one per (n, side, bound), built in one
     vectorized call. Cached: every lattice cell near a keep-out asks for the same cuts.
@@ -439,20 +403,14 @@ def _candidate(job):
     side, angle, ox, oy = job
     c = _CTX
     s, outer = c["s"], c["outer"]
-    cells, nodes = lattice(outer.bounds, side, angle, ox, oy, c["cx"], c["cy"])
-    if s.style != "spokes":
-        sp = None
-        normals = [(math.cos(math.radians(angle + a + 90)), math.sin(math.radians(angle + a + 90)))
-                   for a in (0, 60, 120)]
-        pk = _pockets_for(c["region"], cells, s, c["small"], normals)
-    else:
-        sp = spokes(c["anchors"], nodes, outer, side, s)
-        pk = _pockets_for(c["region"].difference(sp) if sp is not None else c["region"], cells, s)
-    allowed = c["region"].difference(sp) if sp is not None else c["region"]
+    cells = lattice(outer.bounds, side, angle, ox, oy, c["cx"], c["cy"])
+    normals = [(math.cos(math.radians(angle + a + 90)), math.sin(math.radians(angle + a + 90)))
+               for a in (0, 60, 120)]
+    pk = _pockets_for(c["region"], cells, s, c["small"], normals)
     for axis in c["axes"]:   # symmetric plate: score the mirrored layout, not the raw one
-        pk = _mirror_pockets(pk, axis, c["mcenter"], allowed, c["small"], s)
+        pk = _mirror_pockets(pk, axis, c["mcenter"], c["region"], c["small"], s)
     area = sum(p.area for p in pk)
-    return {"score": area - s.pocket_penalty * len(pk), "area": area, "pockets": pk, "spokes": sp,
+    return {"score": area - s.pocket_penalty * len(pk), "area": area, "pockets": pk,
             "params": {"cell_side": side, "angle": angle, "offset": [round(ox, 3), round(oy, 3)]}}
 
 
@@ -529,8 +487,7 @@ def make_layout(outer, holes, s: PocketSettings, symmetry_weight: float = 0.6, f
     best few are re-ranked to favour layouts that share the plate's own mirror symmetry.
     On a symmetric plate each candidate is mirrored before scoring (see _candidate)."""
     require_shapely()
-    uniform = s.style != "spokes"
-    base_region, circles, anchors, small = keepouts(outer, holes, s, subtract_small_circles=not uniform)
+    base_region, circles, small = keepouts(outer, holes, s)
     axes, mcenter = _mirror_axes(outer, holes)
     c = outer.centroid
     # lattice through the symmetry centre when there is one, so mirrored layouts exist
@@ -542,7 +499,7 @@ def make_layout(outer, holes, s: PocketSettings, symmetry_weight: float = 0.6, f
             for ox in (0, side / 2, side / 4):
                 for oy in (0, h / 3, h / 2, 2 * h / 3):
                     jobs.append((side, angle, ox, oy))
-    ctx = {"s": s, "outer": outer, "region": base_region, "small": small, "anchors": anchors, "cx": cx, "cy": cy,
+    ctx = {"s": s, "outer": outer, "region": base_region, "small": small, "cx": cx, "cy": cy,
            "axes": axes, "mcenter": mcenter}
     _init_worker(ctx)
     t0 = time.time()
@@ -1080,9 +1037,7 @@ def plan(app, doc, settings: PocketSettings) -> dict[str, Any]:
         "pockets": len(layout["pockets"]),
         "fillet_corners": corners,
         "holes_found": len(geo["holes"]),
-        "style": settings.style,
-        "holes_with_spokes": (sum(1 for h in geo["holes"] if h.area <= settings.opening_area)
-                              if settings.style == "spokes" and settings.support_holes else 0),
+        "style": "uniform",
         "thickness_mm": round(geo["thickness_mm"], 3),
         "plate_mass_without_pockets_g": round(unpocketed_g, 1),
         "estimated_removed_g": round(est_g, 1),

@@ -27,6 +27,7 @@ from typing import Any, Callable
 import pythoncom
 import win32com.client
 import win32gui
+import win32process
 from win32com.client import dynamic, gencache
 
 from ._env import env_flag
@@ -92,7 +93,8 @@ class InventorBridge:
         )
         self._app: Any = None
         self._hwnd = 0
-        self.left_open: list[str] = []   # unsaved documents in an Inventor whose window was closed
+        self._pid = 0
+        self._left_open: dict[int, list[str]] = {}   # process id: unsaved documents, for Inventors whose window was closed
         self.launch_if_missing = env_flag("INVENTOR_MCP_LAUNCH", True)
 
     # --- runs on the COM thread -------------------------------------------------
@@ -139,7 +141,7 @@ class InventorBridge:
             docs = app.Documents
             unsaved = [d.DisplayName for d in (docs.Item(i) for i in range(1, docs.Count + 1)) if d.Dirty]
             if unsaved:
-                self.left_open = unsaved
+                self._left_open[self._pid] = unsaved
             else:
                 app.Quit()
         except pythoncom.com_error as exc:
@@ -148,6 +150,12 @@ class InventorBridge:
         except AttributeError:
             pass   # already gone
         self._app = None
+
+    def left_open(self) -> list[str]:
+        """Unsaved documents in Inventors still running with no window."""
+        running = win32process.EnumProcesses()
+        self._left_open = {pid: docs for pid, docs in self._left_open.items() if pid in running}
+        return [name for docs in self._left_open.values() for name in docs]
 
     def app(self, launch: bool = True) -> Any:
         """The Inventor to work in. With launch=False, None when it isn't running."""
@@ -159,9 +167,8 @@ class InventorBridge:
             # pywin32's late binding reports a dead server (Inventor restarted) as AttributeError
             except (pythoncom.com_error, AttributeError):
                 self._app = None
-        self._hwnd = 0
-        self._app = self._active()
-        if self._app is None:
+        app = self._active()
+        if app is None:
             if not launch:
                 return None
             if not self.launch_if_missing:
@@ -173,19 +180,20 @@ class InventorBridge:
             for _ in range(240):
                 time.sleep(0.5)
                 try:
-                    self._app = self._active()
-                    if self._app is not None and self._app.Ready:
+                    app = self._active()
+                    if app is not None and app.Ready:
                         break
                 except (pythoncom.com_error, AttributeError):
                     pass
             else:
-                self._app = None
                 raise InventorError(
                     "Inventor was launched but did not become ready within 2 minutes. "
                     "Try again once it has finished starting."
                 )
-        self._hwnd = self._app.MainFrameHWND
-        return self._app
+        self._hwnd = app.MainFrameHWND   # fails if Inventor is busy; without it we'd never notice the window closing
+        self._pid = win32process.GetWindowThreadProcessId(self._hwnd)[1]
+        self._app = app
+        return app
 
     def _run(self, fn: Callable[..., Any], kwargs: dict[str, Any], retry_whole: bool, launch: bool = True) -> Any:
         attempts = 10

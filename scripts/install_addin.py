@@ -39,7 +39,9 @@ def sign(path):
     if not os.path.exists(tool):
         raise SystemExit("The `sign` tool isn't installed: dotnet tool install --global sign --prerelease "
                          "(or pass --no-sign if this PC doesn't have Smart App Control).")
-    subprocess.run([tool, "code", "artifact-signing", os.path.basename(path), "-b", os.path.dirname(path),
+    folder = os.path.dirname(path)
+    names = [os.path.basename(path)] + [n for n in ["Clipper2Lib.dll", "NetTopologySuite.dll"] if os.path.exists(os.path.join(folder, n))]   # come unsigned
+    subprocess.run([tool, "code", "artifact-signing", *names, "-b", folder,
                     "-ase", SIGN_ENDPOINT, "-asa", SIGN_ACCOUNT, "-ascp", SIGN_PROFILE, "-act", "azure-cli",
                     "-d", "Shaper Inventor add-in", "-u", "https://github.com/Writerfrighter/TRC-Inventor-MCP",
                     "-v", "warning"], check=True)

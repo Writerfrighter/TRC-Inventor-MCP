@@ -13,11 +13,6 @@ using IOPath = System.IO.Path;
 
 namespace ShaperAddIn
 {
-    public class ShaperException : System.Exception
-    {
-        public ShaperException(string message) : base(message) { }
-    }
-
     public record CcRow(int Row, double? Len, double? Height, string Size);
 
     // Seat of a part, in the part's own space: the edge (by index) that goes on the hole rim,
@@ -48,16 +43,26 @@ namespace ShaperAddIn
         public ThreadSpec Thread;
         public List<string> Threads;   // every thread that fits, for the card's Thread pill
         public bool Tapped, Nut;
+        public double? ThreadMm;       // into the tapped part (null: no tapped part known)
         public string Head;
         public bool HeadSwapped;       // button asked for, none long enough: socket head
         public List<CcRow> Screws;
         public CcRow Screw, NutRow;
         public double NeedMm;
-        public string ScrewFile, NutFile;
+        public Func<string, int, string> Member;   // Content Center writes a new size's file into the library, so only when it's shown or inserted
+        public string ScrewFile => Member(Head, Screw.Row);
+        public string NutFile => Member("nut", NutRow.Row);
 
         public string Size => Thread.Sys == "metric"
             ? $"{Thread.Name} x {Screw.Len:0.#} mm"
             : $"{Thread.Name} x {Screw.Len / 25.4:0.###}\"";
+    }
+
+    public class StandoffPlan
+    {
+        public BoltPlan A, B;          // the screw through each plate
+        public double LenMm, OdMm, TapMm;
+        public bool Through;           // tapped all the way through
     }
 
     public partial class Core
@@ -200,12 +205,12 @@ namespace ShaperAddIn
         }
 
         // The part to pocket: the active part, or the part picked (or a face of it) in an assembly.
-        public string PocketPart()
+        // The open part, or the plates selected in the assembly (two different ones share their ribs).
+        public List<string> PocketParts()
         {
-            Document doc = App.ActiveDocument as Document;
-            if (doc is AssemblyDocument asm)
+            var docs = new List<Document>();
+            if (App.ActiveDocument is AssemblyDocument asm)
             {
-                doc = null;
                 foreach (object o in asm.SelectSet)
                 {
                     var occ = o switch
@@ -215,13 +220,14 @@ namespace ShaperAddIn
                         EdgeProxy e => e.ContainingOccurrence,
                         _ => null,
                     };
-                    if (occ?.Definition is PartComponentDefinition pd) { doc = (Document)pd.Document; break; }
+                    if (occ?.Definition is PartComponentDefinition pd) docs.Add((Document)pd.Document);
                 }
-                if (doc == null) throw new ShaperException("Select the plate in the assembly first.");
+                if (docs.Count == 0) throw new ShaperException("Select the plate in the assembly first.");
             }
-            if (doc is not PartDocument) throw new ShaperException("Open a part, or select one in an assembly.");
-            if (string.IsNullOrEmpty(doc.FullFileName)) throw new ShaperException("Save the part first.");
-            return doc.FullFileName;
+            else if (App.ActiveDocument is PartDocument p) docs.Add((Document)p);
+            else throw new ShaperException("Open a part, or select one in an assembly.");
+            if (docs.Any(d => string.IsNullOrEmpty(d.FullFileName))) throw new ShaperException("Save the part first.");
+            return docs.Select(d => d.FullFileName).Distinct(StringComparer.OrdinalIgnoreCase).Take(2).ToList();
         }
 
         public static double[] EdgeCenter(Edge e) => TryCircle(e, out var c, out _, out _) ? c : null;
@@ -663,7 +669,7 @@ namespace ShaperAddIn
         // only it fits the hole. length null = shortest stock length that works.
         // The Hole feature that made this hole edge (directly or through a pattern/mirror):
         // its thread designation if tapped, else its clearance fastener size. Null for plain holes.
-        (string Spec, bool Tapped)? HoleSpec(Edge e)
+        (string Spec, bool Tapped, double? ThreadMm)? HoleSpec(Edge e)
         {
             try
             {
@@ -682,8 +688,9 @@ namespace ShaperAddIn
                     if (parents != null)
                         foreach (object o in parents) if (o is HoleFeature) { feat = o; break; }
                     if (feat is not HoleFeature h) continue;
-                    if (h.Tapped && h.TapInfo is HoleTapInfo ti) return (ti.ThreadDesignation, true);
-                    try { if (h.ClearanceInfo is HoleClearanceInfo ci && !string.IsNullOrEmpty(ci.FastenerSize)) return (ci.FastenerSize, false); }
+                    if (h.Tapped && h.TapInfo is HoleTapInfo ti)
+                        return (ti.ThreadDesignation, true, ti.FullTapDepth ? null : Convert.ToDouble(((Parameter)ti.ThreadDepth).Value) * 10);
+                    try { if (h.ClearanceInfo is HoleClearanceInfo ci && !string.IsNullOrEmpty(ci.FastenerSize)) return (ci.FastenerSize, false, null); }
                     catch (System.Exception) { }  // not a clearance hole
                     return null;
                 }
@@ -719,9 +726,24 @@ namespace ShaperAddIn
             catch (System.Exception) { return false; }
         }
 
+        // Of a hole's two rims, the one on its far side seen from a point: the outside of a stack.
+        Edge Outer(Edge e, double[] from)
+        {
+            try { var h = Hole(e); return Dot(h.Dir, Sub(from, h.Center)) < -1e-4 ? h.FarEdge : e; }
+            catch (ShaperException) { return e; }
+        }
+
+        // Does this rim open to the air (or a chamfer)? A blind hole's bottom is a face with no other edge.
+        static bool Open(Edge rim) =>
+            rim.Faces.Cast<Face>().Where(f => f.SurfaceType != SurfaceTypeEnum.kCylinderSurface).All(f => f.Edges.Count > 1);
+
         public BoltPlan PlanBolt(Edge e1, Edge e2, string sys, string head, bool useNut, double? length, string thread = null)
         {
+            if (e2 != null && TryCircle(e1, out var at1, out _, out _) && TryCircle(e2, out var at2, out _, out _))
+                (e1, e2) = (Outer(e1, at2), Outer(e2, at1));   // an inside rim was picked: the screw still goes through the whole plate
             var p = new BoltPlan { E1 = e1, E2 = e2, H1 = Hole(e1), Two = e2 != null, Head = head };
+            HoleInfo h2 = null;
+            if (p.Two) try { h2 = Hole(e2); } catch (ShaperException) { }
             if (!p.Two)
             {
                 p.E2 = p.H1.FarEdge; p.Grip = p.H1.Depth; p.C2 = p.H1.FarCenter; p.N2 = p.H1.Normal;
@@ -731,10 +753,10 @@ namespace ShaperAddIn
                 TryCircle(e2, out p.C2, out p.N2, out _);
                 var off = Sub(p.C2, p.H1.Center);
                 p.Grip = Dot(off, p.H1.Dir);
-                if (p.Grip < 0) return PlanBolt(e2, e1, sys, head, useNut, length, thread);  // picked far side first
+                if (p.Grip <= 0) throw new ShaperException("Pick the holes' edges on the two outer faces of the stack.");
                 double radial = Len(Sub(off, Mul(p.H1.Dir, p.Grip)));
                 if (radial > 0.02) throw new ShaperException($"Those holes aren't lined up ({radial * 10:0.00} mm off axis).");
-                try { p.GapMm = p.Grip * 10 - p.H1.Depth * 10 - Hole(e2).Depth * 10; } catch (ShaperException) { }
+                if (h2 != null) p.GapMm = p.Grip * 10 - p.H1.Depth * 10 - h2.Depth * 10;
                 if (p.GapMm < 0.3) p.GapMm = null;
             }
             // past any screw's length (Content Center's longest are about 6"): say so before searching
@@ -745,12 +767,22 @@ namespace ShaperAddIn
             if (fits.Count == 0) throw new ShaperException($"No screw fits a {holeMm:0.00} mm hole.");
             // The part's Hole feature knows what it was made for: a tapped thread on either hole
             // wins (screw into it, no nut), else the clearance hole's fastener size narrows the list.
-            var specs = new[] { HoleSpec(e1), p.Two ? HoleSpec(p.E2) : null }.Where(x => x != null).Select(x => x.Value).ToList();
+            var (spec1, spec2) = (HoleSpec(e1), p.Two ? HoleSpec(p.E2) : null);
+            var specs = new[] { spec1, spec2 }.Where(x => x != null).Select(x => x.Value).ToList();
+            // the screw goes in from the clearance side, whichever was picked first
+            if (h2 != null && spec2?.Tapped != true && (spec1?.Tapped == true || spec1 == null && Fasteners.TapFor(holeMm, h2.Radius * 20, sys) != null))
+                return PlanBolt(e2, e1, sys, head, useNut, length, thread);
             var tapSpec = specs.FirstOrDefault(x => x.Tapped).Spec;
             if (tapSpec != null && Fasteners.Metric.Concat(Fasteners.Inch).FirstOrDefault(t => Fasteners.Names(tapSpec, t)) is ThreadSpec tt)
             {
                 fits.RemoveAll(f => f.Thread == tt);
                 fits.Insert(0, (tt, true));
+            }
+            else if (h2 != null && spec2 == null && Fasteners.TapFor(h2.Radius * 20, holeMm, sys) is ThreadSpec guess)
+            {
+                fits.RemoveAll(f => f.Thread == guess);
+                fits.Insert(0, (guess, true));
+                fits.AddRange(Fasteners.Fits(h2.Radius * 20, sys).Where(f => !f.Tapped && fits.All(x => x.Thread != f.Thread)).ToList());   // not tapped after all: what goes through both
             }
             else if (specs.FirstOrDefault(x => !x.Tapped).Spec is string size && fits.Any(f => !f.Tapped && Fasteners.Names(size, f.Thread)))
             {
@@ -770,23 +802,64 @@ namespace ShaperAddIn
                 if (nuts.Count == 0) throw new ShaperException($"No {p.Thread.Name} nut in Content Center.");
                 p.NutRow = nuts[0];
             }
-            p.Screws = Rows(head, p.Thread).Where(r => r.Len.HasValue).OrderBy(r => r.Len).ToList();
-            p.NeedMm = Fasteners.RequiredLength(p.Grip * 10, p.Thread, p.NutRow?.Height);
+            double hold = 0, max = double.MaxValue;   // mm: thread in the tapped part, and the longest screw that doesn't hit its bottom
+            if (p.Tapped && h2 != null)
+            {
+                p.Grip -= h2.Depth;   // from the head to where the thread starts
+                hold = Math.Min(h2.Depth * 10, spec2?.ThreadMm ?? double.MaxValue);
+                if (!Open(e2)) max = p.Grip * 10 + hold - p.Thread.Pitch;   // blind: stop a turn short
+                else if (spec2?.ThreadMm != null) max = p.Grip * 10 + hold;
+            }
+            p.NeedMm = hold > 0 ? p.Grip * 10 + Math.Min(p.Thread.Nominal, hold) : Fasteners.RequiredLength(p.Grip * 10, p.Thread, p.NutRow?.Height);
+            List<CcRow> Stock(string kind) => Rows(kind, p.Thread).Where(r => r.Len <= max + 1e-6).OrderBy(r => r.Len).ToList();
+            p.Screws = Stock(head);
             // button heads stop short (metric: 60 mm): a longer stack gets a socket head instead
             if (length == null && head == "button" && Fasteners.PickLength(p.Screws.Select(r => r.Len.Value), p.NeedMm) == null)
             {
-                var socket = Rows("screw", p.Thread).Where(r => r.Len.HasValue).OrderBy(r => r.Len).ToList();
+                var socket = Stock("screw");
                 if (Fasteners.PickLength(socket.Select(r => r.Len.Value), p.NeedMm) != null) { p.Screws = socket; p.Head = head = "screw"; p.HeadSwapped = true; }
             }
+            // stock lengths either side of a full diameter in a blind hole: the longest that fits, down to three turns
+            if (hold > 0 && p.Screws.Count > 0 && p.Screws[^1].Len < p.NeedMm - 1e-6 && p.Screws[^1].Len >= p.Grip * 10 + 3 * p.Thread.Pitch) length ??= p.Screws[^1].Len;
             double len = length ?? Fasteners.PickLength(p.Screws.Select(r => r.Len.Value), p.NeedMm)
-                ?? throw new ShaperException($"No {p.Thread.Name} screw is long enough ({p.NeedMm:0.0} mm needed: {p.Grip * 10:0.##} mm grip, "
+                ?? throw new ShaperException($"No {p.Thread.Name} screw{(max < double.MaxValue ? $" of up to {max:0.#} mm (the tapped hole's end)" : "")} is long enough ({p.NeedMm:0.0} mm needed: {p.Grip * 10:0.##} mm grip, "
                     + (p.Nut ? $"nut {p.NutRow?.Height:0.##} mm" : p.Tapped ? "tapped, no nut" : "no nut") + $"; {head} lengths "
                     + (p.Screws.Count == 0 ? "none" : string.Join("/", p.Screws.Select(r => $"{r.Len:0.#}"))) + ").");
             p.Screw = p.Screws.FirstOrDefault(r => Math.Abs(r.Len.Value - len) < 1e-6) ?? p.Screws.Last();
-            p.ScrewFile = MemberFile(head, p.Thread.Sys, p.Screw.Row);
-            p.NutFile = p.Nut ? MemberFile("nut", p.Thread.Sys, p.NutRow.Row) : null;
+            p.Member = (kind, row) => MemberFile(kind, p.Thread.Sys, row);
+            if (hold > 0) p.ThreadMm = Math.Min(p.Screw.Len.Value - p.Grip * 10, hold);
             return p;
         }
+
+        // Instead of a through bolt, nut and spacer: a standoff tapped at both ends in the gap, and a screw from
+        // outside each plate. Null when there's no room for one; throws when the screws don't work out.
+        public StandoffPlan PlanStandoff(Edge e1, Edge e2, string sys, string head, string thread = null)
+        {
+            if (!TryCircle(e1, out var at1, out _, out _) || !TryCircle(e2, out var at2, out _, out _)) return null;
+            (e1, e2) = (Outer(e1, at2), Outer(e2, at1));
+            HoleInfo h1 = Hole(e1), h2 = Hole(e2);
+            double gap = Len(Sub(h2.FarCenter, h1.FarCenter)) * 10;
+            if (Dot(Sub(h2.FarCenter, h1.FarCenter), h1.Dir) <= 0) return null;   // the plates touch
+            var a = PlanBolt(e1, null, sys, head, false, null, thread);
+            if (a.Tapped || !Fasteners.StandoffFits(gap, a.Thread)) return null;
+            var b = PlanBolt(e2, null, sys, head, false, null, a.Thread.Name);
+            if (b.Thread != a.Thread || b.Tapped) return null;   // the plates' holes are for different screws
+            var (deep, through) = Fasteners.StandoffTap(gap, a.Thread);
+            foreach (var p in new[] { a, b })
+                if (p.Screw.Len > p.Grip * 10 + deep - 1)
+                    throw new ShaperException($"No {p.Thread.Name} screw is short enough for a {gap:0.##} mm standoff ({p.NeedMm:0.#} to {p.Grip * 10 + deep - 1:0.#} mm).");
+            return new StandoffPlan { A = a, B = b, LenMm = gap, OdMm = SpacerOd(h1.Radius * 20, a.Thread.Sys), TapMm = deep, Through = through };
+        }
+
+        public List<(string Path, Matrix M)> PreviewStandoff(StandoffPlan s) =>
+            PreviewSpacerAt(s.A.H1.FarEdge, s.A.H1.Dir, StandoffFile(s), 0).Concat(PreviewBolt(s.A)).Concat(PreviewBolt(s.B)).ToList();
+
+        public void CommitStandoff(StandoffPlan s) => OneUndo("Shaper: standoff", () =>
+        {
+            CommitSpacer(s.A.H1.FarEdge, s.A.H1.Dir, StandoffFile(s));
+            CommitBolt(s.A);
+            CommitBolt(s.B);
+        });
 
         public List<(string Path, Matrix M)> PreviewBolt(BoltPlan p)
         {
@@ -1000,13 +1073,15 @@ namespace ShaperAddIn
         {
             var (_, asm) = ActiveAssembly();
             var issues = new List<Issue>();
-            foreach (AssemblyConstraint con in asm.Constraints)
+            void Health(string kind, Func<string> name, Func<HealthStatusEnum> health)
             {
                 HealthStatusEnum h;
-                try { h = con.HealthStatus; } catch (System.Exception) { continue; }
+                try { h = health(); } catch (System.Exception) { return; }
                 if (h != HealthStatusEnum.kUpToDateHealth && h != HealthStatusEnum.kSuppressedHealth)
-                    issues.Add(new Issue { Name = con.Name, Kind = "Constraint", Detail = h.ToString().Substring(1).Replace("Health", "") });
+                    issues.Add(new Issue { Name = name(), Kind = kind, Detail = h.ToString().Substring(1).Replace("Health", "") });
             }
+            foreach (AssemblyConstraint con in asm.Constraints) Health("Constraint", () => con.Name, () => con.HealthStatus);
+            foreach (AssemblyJoint j in asm.Joints) Health("Joint", () => j.Name, () => j.HealthStatus);
             foreach (ComponentOccurrence occ in asm.Occurrences)
             {
                 string path;
@@ -1015,8 +1090,8 @@ namespace ShaperAddIn
                 string name = IOPath.GetFileName(path);
                 bool fastener = (path.Contains("\\contentcenter\\") && new[] { "iso 4762", "iso 7380", "b18.3", "10511", "screw", "nut", "bolt" }.Any(path.Contains))
                     || new[] { "screw", "shcs", "bhcs", "nut", "2800-0004", "2802-0004" }.Any(name.Contains);
-                if (fastener && !occ.Grounded && occ.Constraints.Count == 0)
-                    issues.Add(new Issue { Name = occ.Name, Kind = "Loose fastener", Detail = "no constraints" });
+                if (fastener && !occ.Grounded && occ.Constraints.Count == 0 && occ.Joints.Count == 0)
+                    issues.Add(new Issue { Name = occ.Name, Kind = "Loose fastener", Detail = "no constraints or joints" });
             }
             return issues;
         }
@@ -1029,6 +1104,8 @@ namespace ShaperAddIn
                 if (occ.Name == name) { doc.SelectSet.Select(occ); return; }
             foreach (AssemblyConstraint con in asm.Constraints)
                 if (con.Name == name) { doc.SelectSet.Select(con); return; }
+            foreach (AssemblyJoint j in asm.Joints)
+                if (j.Name == name) { doc.SelectSet.Select(j); return; }
         }
     }
 }

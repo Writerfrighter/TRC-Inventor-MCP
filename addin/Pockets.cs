@@ -6,13 +6,13 @@
 //   1. A triangular lattice is laid over the plate. Each cell is shrunk by half a web so
 //      neighbouring pockets are separated by one web width.
 //   2. Cells are clipped to the allowed region: the plate inset by an edge margin, minus
-//      keep-outs around holes (wider around big openings). "uniform" style trims pockets
-//      around small holes with one straight cut along a truss direction; "spokes" style
-//      wraps them and ties each hole into the truss with spokes.
+//      keep-outs around holes (wider around big openings). Pockets are trimmed around small
+//      holes with one straight cut along a truss direction.
 //   3. The shape is eroded by the corner radius and dilated back, which removes slivers and
 //      leaves every convex corner a radius-r arc.
 //   4. Inventor gets the sharp outline (lines + exact keep-out arcs) and a real 3D fillet
 //      rounds the vertical corners (PocketsInventor.cs).
+// That is the "uniform" style. The "spokes" style swaps steps 1 and 2 for ribs between the holes (Ribs.cs).
 
 using System;
 using System.Collections.Generic;
@@ -30,6 +30,11 @@ using NetTopologySuite.Simplify;
 
 namespace ShaperAddIn
 {
+    public class ShaperException : System.Exception
+    {
+        public ShaperException(string message) : base(message) { }
+    }
+
     public sealed class PocketSettings
     {
         public double Web = 6, EdgeMargin = 6, HoleMargin = 8;
@@ -37,11 +42,19 @@ namespace ShaperAddIn
         public double OpeningArea = 5000;     // mm²: holes larger than this count as openings
         public double CornerRadius = 3.2;     // pocket corner fillet
         public double MinWidth = 12, MinArea = 200;
-        public string Style = "uniform";      // "uniform": straight trims around holes; "spokes"
-        public int SpokesPerHole = 3;
+        public string Style = "uniform";      // "uniform": an even truss; "spokes": ribs from hole to hole (Ribs.cs)
+        public RibTaste Taste = new();        // ("spokes") what counts as good looking
         public double[] CellSizes, Angles;    // null: defaults
         public double PocketPenalty = 25;     // prefer fewer, larger pockets (mm² per pocket)
         public bool Uniform => Style != "spokes";
+
+        // Each style's usual sizes. "spokes" uses the 2026 shooter sideplates': 0.3" ribs, 0.2" around holes and edges.
+        public static PocketSettings For(string style) => style switch
+        {
+            "uniform" => new(),
+            "spokes" => new() { Style = style, Web = 7.62, EdgeMargin = 5.08, HoleMargin = 5.08, CornerRadius = 2.2, MinWidth = 5, MinArea = 30 },
+            _ => throw new ArgumentException($"Unknown pocket style '{style}'. Use uniform or spokes."),
+        };
     }
 
     // Keep-out around a small hole: a circle, a polygon, or a row of equal holes (hull + normal).
@@ -56,7 +69,6 @@ namespace ShaperAddIn
     public sealed class Layout
     {
         public List<Polygon> Pockets = new();
-        public Geometry Spokes;
         public double Area, Score, Symmetry = 1, Side, Angle, Ox, Oy;
         public List<string> Axes = new();
         public List<(double X, double Y, double R)> Circles = new(), EdgeCircles = new();
@@ -174,14 +186,13 @@ namespace ShaperAddIn
             return (rows, left.Select(k => circles[k]).ToList());
         }
 
-        // Allowed region, exact keep-out circles, holes needing support, small keep-outs.
-        static (Geometry Region, List<(double, double, double)> Circles, List<(double X, double Y, double R)> Anchors, List<Keepout> Small)
+        // Allowed region, exact keep-out circles, small keep-outs.
+        internal static (Geometry Region, List<(double, double, double)> Circles, List<Keepout> Small)
             Keepouts(Polygon outer, List<Polygon> holes, PocketSettings s, bool subtractSmallCircles)
         {
             Geometry region = Buf(outer, -s.EdgeMargin, join: JoinStyle.Mitre);
             var zones = new List<Geometry>();
             var circles = new List<(double, double, double)>();
-            var anchors = new List<(double, double, double)>();
             var smallCircles = new List<(double X, double Y, double R)>();
             var smallPolys = new List<Keepout>();
             foreach (var h in holes)
@@ -194,13 +205,11 @@ namespace ShaperAddIn
                     double R = cr + k;
                     if (big || subtractSmallCircles) { zones.Add(Disk(cx, cy, R, 64)); circles.Add((cx, cy, R)); }
                     else smallCircles.Add((cx, cy, R));
-                    if (!big) anchors.Add((cx, cy, R));
                 }
                 else
                 {
                     if (big || subtractSmallCircles) zones.Add(Buf(h, k, 32));
                     else smallPolys.Add(new Keepout { Geom = Buf(h, k, 32) });
-                    if (!big) { var cc = h.Centroid; anchors.Add((cc.X, cc.Y, Math.Sqrt(h.Area / Math.PI) + k)); }
                 }
             }
             if (zones.Count > 0) region = region.Difference(Union(zones));
@@ -212,11 +221,11 @@ namespace ShaperAddIn
                 small.AddRange(singles.Select(t => new Keepout { X = t.X, Y = t.Y, R = t.R }));
                 small.AddRange(smallPolys);
             }
-            return (region, circles, anchors, small);
+            return (region, circles, small);
         }
 
-        // Triangular lattice (cells, nodes), rotated about (cx, cy).
-        static (List<Polygon> Cells, List<(double X, double Y)> Nodes) Lattice(Envelope b, double side, double angleDeg,
+        // Triangular lattice, rotated about (cx, cy).
+        static List<Polygon> Lattice(Envelope b, double side, double angleDeg,
             double ox, double oy, double cx, double cy)
         {
             double h = side * Math.Sqrt(3) / 2;
@@ -229,43 +238,16 @@ namespace ShaperAddIn
                 return new Coordinate(cx + x * ca - y * sa, cy + x * sa + y * ca);
             }
             var cells = new List<Polygon>();
-            var nodes = new List<(double, double)>();
             for (int j = -m; j <= m; j++)
                 for (int i = -n - m; i <= n + m; i++)
                 {
                     var a = P(i, j);
                     if (Math.Abs(a.X - cx) > R + side || Math.Abs(a.Y - cy) > R + side) continue;
-                    nodes.Add((a.X, a.Y));
                     Coordinate bb = P(i + 1, j), c = P(i, j + 1), d = P(i + 1, j + 1);
                     cells.Add(F.CreatePolygon(new[] { a, bb, c, a.Copy() }));
                     cells.Add(F.CreatePolygon(new[] { bb.Copy(), d, c.Copy(), bb.Copy() }));
                 }
-            return (cells, nodes);
-        }
-
-        // Strips from each hole to its nearest lattice nodes, spread at least 75 deg apart.
-        static Geometry Spokes(List<(double X, double Y, double R)> anchors, List<(double X, double Y)> nodes, Polygon outer, double side, PocketSettings s)
-        {
-            if (anchors.Count == 0) return null;
-            var inside = PreparedGeometryFactory.Prepare(outer);
-            var ins = nodes.Where(q => inside.Contains(F.CreatePoint(new Coordinate(q.X, q.Y)))).ToList();
-            var strips = new List<Geometry>();
-            foreach (var (hx, hy, rk) in anchors)
-            {
-                var chosen = new List<double>();
-                foreach (var (nx, ny) in ins.OrderBy(q => Math.Sqrt((q.X - hx) * (q.X - hx) + (q.Y - hy) * (q.Y - hy))))
-                {
-                    double d = Math.Sqrt((nx - hx) * (nx - hx) + (ny - hy) * (ny - hy));
-                    if (d > 1.6 * side + rk) break;
-                    double ang = Math.Atan2(ny - hy, nx - hx);
-                    if (chosen.Any(a => Math.Abs(Mod(ang - a + Math.PI, 2 * Math.PI) - Math.PI) < 75 * Math.PI / 180)) continue;
-                    chosen.Add(ang);
-                    if (d > rk * 0.8)
-                        strips.Add(Buf(F.CreateLineString(new[] { new Coordinate(hx, hy), new Coordinate(nx, ny) }), s.Web / 2, cap: EndCapStyle.Flat));
-                    if (chosen.Count >= s.SpokesPerHole) break;
-                }
-            }
-            return strips.Count > 0 ? Union(strips) : null;
+            return cells;
         }
 
         static double Mod(double a, double m) => ((a % m) + m) % m;   // Python's %
@@ -472,7 +454,7 @@ namespace ShaperAddIn
             AffineTransformation.ScaleInstance(axis == "x" ? -1 : 1, axis == "x" ? 1 : -1, cx, cy).Transform(g);
 
         // Axes ("x" = left/right, "y" = top/bottom) the plate itself is symmetric about.
-        static (List<string> Axes, double Cx, double Cy) MirrorAxes(Polygon outer, List<Polygon> holes, double tol = 0.97)
+        internal static (List<string> Axes, double Cx, double Cy) MirrorAxes(Polygon outer, List<Polygon> holes, double tol = 0.97)
         {
             var e = outer.EnvelopeInternal;
             double cx = (e.MinX + e.MaxX) / 2, cy = (e.MinY + e.MaxY) / 2;
@@ -560,7 +542,7 @@ namespace ShaperAddIn
         public static Layout MakeLayout(Polygon outer, List<Polygon> holes, PocketSettings s,
             List<(double X, double Y, double R)> outerArcs, double symmetryWeight = 0.6, int finalists = 16)
         {
-            var (baseRegion, circles, anchors, small) = Keepouts(outer, holes, s, !s.Uniform);
+            var (region, circles, small) = Keepouts(outer, holes, s, false);
             var (axes, mx, my) = MirrorAxes(outer, holes);
             var c = outer.Centroid;
             double cx = axes.Count > 0 ? mx : c.X, cy = axes.Count > 0 ? my : c.Y;  // lattice through the symmetry centre
@@ -578,21 +560,11 @@ namespace ShaperAddIn
             Parallel.For(0, jobs.Count, new ParallelOptions { MaxDegreeOfParallelism = MaxThreads }, i =>   // independent candidates: every core
             {
                 var (side, angle, ox, oy) = jobs[i];
-                var (cells, nodes) = Lattice(env, side, angle, ox, oy, cx, cy);
+                var cells = Lattice(env, side, angle, ox, oy, cx, cy);
                 var L = new Layout { Side = side, Angle = angle, Ox = ox, Oy = oy };
-                Geometry allowed = baseRegion;
-                if (s.Uniform)
-                {
-                    var normals = new[] { 0.0, 60, 120 }.Select(a => new[] { Math.Cos((angle + a + 90) * Math.PI / 180), Math.Sin((angle + a + 90) * Math.PI / 180) }).ToList();
-                    L.Pockets = PocketsFor(baseRegion, cells, s, small, normals);
-                }
-                else
-                {
-                    L.Spokes = Spokes(anchors, nodes, outer, side, s);
-                    if (L.Spokes != null) allowed = baseRegion.Difference(L.Spokes);
-                    L.Pockets = PocketsFor(allowed, cells, s, null, null);
-                }
-                foreach (var axis in axes) L.Pockets = MirrorPockets(L.Pockets, axis, mx, my, allowed, small, s);
+                var normals = new[] { 0.0, 60, 120 }.Select(a => new[] { Math.Cos((angle + a + 90) * Math.PI / 180), Math.Sin((angle + a + 90) * Math.PI / 180) }).ToList();
+                L.Pockets = PocketsFor(region, cells, s, small, normals);
+                foreach (var axis in axes) L.Pockets = MirrorPockets(L.Pockets, axis, mx, my, region, small, s);
                 L.Area = L.Pockets.Sum(p => p.Area);
                 L.Score = L.Area - s.PocketPenalty * L.Pockets.Count;
                 cands[i] = L;
@@ -602,12 +574,15 @@ namespace ShaperAddIn
             var best = top.OrderByDescending(L => L.Score * ((1 - symmetryWeight) + symmetryWeight * L.Symmetry)).First();
             best.Axes = axes;
             best.Circles = circles;
-            // A pocket edge along a curved plate edge is that arc offset by edge_margin (inward for a
-            // convex edge, outward for a notch); listing both lets RingEntities draw a real arc.
-            best.EdgeCircles = outerArcs.SelectMany(a => new[] { -s.EdgeMargin, s.EdgeMargin }.Where(d => a.R + d > 0).Select(d => (a.X, a.Y, a.R + d))).ToList();
+            best.EdgeCircles = EdgeCircles(outerArcs, s);
             best.Small = small;
             return best;
         }
+
+        // A pocket edge along a curved plate edge is that arc offset by the edge margin (inward for a
+        // convex edge, outward for a notch); listing both lets RingEntities draw a real arc.
+        internal static List<(double X, double Y, double R)> EdgeCircles(List<(double X, double Y, double R)> outerArcs, PocketSettings s) =>
+            outerArcs.SelectMany(a => new[] { -s.EdgeMargin, s.EdgeMargin }.Where(d => a.R + d > 0).Select(d => (a.X, a.Y, a.R + d))).ToList();
 
         // ---------------------------------------------------------- outline -> sketch entities
         static double Ang(double[] c, double[] q) => Math.Atan2(q[1] - c[1], q[0] - c[0]);
@@ -811,6 +786,15 @@ namespace ShaperAddIn
                     a.Q = ta; b.P = tb;
                 }
             }
+            return OnCircle(ents);
+        }
+
+        // Where two arcs meet, the shared end can be a hair off one of the circles. Inventor would move that end
+        // and leave the outline open, so shift the centre instead: ends and radius stay.
+        static List<Ent> OnCircle(List<Ent> ents)
+        {
+            foreach (var e in ents)
+                if (e.Arc && Math.Abs(Dist(e.P, e.C) - Dist(e.Q, e.C)) > 1e-6) e.C = CenterFromChord(e.P, e.Q, e.R, e.C) ?? e.C;
             return ents;
         }
 
@@ -849,7 +833,7 @@ namespace ShaperAddIn
                 }
                 k++;
             }
-            return (ents, corners);
+            return (OnCircle(ents), corners);
         }
 
         static Polygon ToPolygon(List<Ent> ents, double stepDeg = 0.5)

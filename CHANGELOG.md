@@ -1,5 +1,20 @@
 # Changelog
 
+## 0.8.0 (2026-12-23)
+
+- Lightening pockets: the **Spokes** style is new. Ribs run from hole to hole and meet in pairs at the plate's edge, like the team's hand-pocketed 2026 shooter sideplates. It offers up to 4 looks, can give two paired plates the same ribs (`match_part`, or select both), and its taste can be edited in `ribs.json`. It needs the Shaper add-in; the server's own planner now only does the uniform style.
+- Lightening pockets: plates are read 2 to 3 times faster, and slivers on curved edges no longer count as holes (they left solid spots in the pattern).
+- Tapped connections. Two plates with a gap can be joined with a standoff tapped at both ends and a screw from each side, instead of a bolt, nut and spacer: set **Nut** to **Tapped standoff** on the bolt card or on auto-assembly's Bolts row, or ask in chat (`tapped_standoffs`).
+- Screws go into tapped holes from the clearance side whichever hole you click first, stop short of a blind hole's bottom, and the card says how much thread they get. A plain hole at the tap drill size of the screw through the other plate counts as tapped.
+- Spacers are bored for the larger of the two holes they sit between.
+- **Add CAM**, on Shaper's tab in a part, adds the team's Omio router program to a flat plate. It picks the aluminum or polycarbonate program from the part's material: drill, holes and outline with one 1/8" bit. Shaper checks the finished toolpaths against the plate, and puts the part's file back as it was if they'd cut into it or Inventor CAM can't make one. Needs Inventor CAM.
+- Four Shaper tools in chat: `search_parts` finds vendor parts in the CAD library, `insert_part` puts a bolt, bearing, shaft or belt in the holes you name or select (one undo step), `size_drive` sizes belts, chains and gears, and `check_hardware` lists broken constraints and loose fasteners.
+- Parts with a `/` in their name, such as Shaper's `1/2` in bolts, can be used in other tools. They used to be "not found".
+- Shaper's assembly check also reports broken joints, and no longer calls a fastener held by a joint loose.
+- Closing Inventor's window is noticed even if Inventor was busy when the server connected. Before, that Inventor could keep running with no window.
+- `inventor_status` stops warning about unsaved documents in a closed Inventor once that Inventor has ended.
+- `inventor_status` says which copy of the server is running: its version and folder.
+
 ## 0.7.1 (2026-12-23)
 
 - `inventor-mcp install` and `status` no longer list the launcher `uv` made for this copy as an old install to remove.

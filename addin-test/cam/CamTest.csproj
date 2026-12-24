@@ -1,0 +1,16 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!-- The CAM recipes and the toolpath safety check, without Inventor.
+       Run: python scripts/cam_check.py  (builds, signs for Smart App Control, runs). -->
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net8.0-windows</TargetFramework>
+    <UseWindowsForms>true</UseWindowsForms>
+    <Nullable>disable</Nullable>
+  </PropertyGroup>
+  <ItemGroup>
+    <Compile Include="..\..\addin\Pockets.cs;..\..\addin\Ribs.cs;..\..\addin\Cam.cs" />
+    <EmbeddedResource Include="..\..\addin\cam\*.xml" LogicalName="cam.%(Filename)%(Extension)" />
+    <PackageReference Include="NetTopologySuite" Version="2.5.0" />
+    <PackageReference Include="Clipper2" Version="2.0.0" />
+  </ItemGroup>
+</Project>

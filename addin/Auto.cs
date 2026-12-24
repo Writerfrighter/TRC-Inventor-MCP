@@ -393,22 +393,52 @@ namespace ShaperAddIn
                     if (z2 - z1 < 1e-4 && (Math.Abs(z1) < 1e-4 || Math.Abs(z1 - L) < 1e-4) && !Contains(ends, e)) ends.Add(e);
                 }
                 if (ends.Count > 0) cd.Features.ChamferFeatures.AddUsingDistance(ends, 0.05);
-                // tapped ends: a point on each end plane, drilled into the shaft
-                var holes = cd.Features.HoleFeatures;
-                var tapInfo = holes.CreateTapInfo(true, "ANSI Unified Screw Threads", tap, "2B", false, 1.27);
-                foreach (var (z, dir) in new[] { (0.0, PartFeatureExtentDirectionEnum.kNegativeExtentDirection), (L, PartFeatureExtentDirectionEnum.kPositiveExtentDirection) })
-                {
-                    object plane = xy;
-                    if (z > 0) { var wp = cd.WorkPlanes.AddByPlaneAndOffset(xy, z); wp.Visible = false; plane = wp; }
-                    var ps = SketchOn(cd, plane);
-                    var pts = App.TransientObjects.CreateObjectCollection();
-                    pts.Add(ps.SketchPoints.Add(ps.ModelToSketchSpace(_tg.CreatePoint(0, 0, z)), true));
-                    holes.AddDrilledByDistanceExtent(holes.CreateSketchPlacementDefinition(pts), tapInfo, 1.27, dir);
-                }
+                TapEnds(cd, L, ("ANSI Unified Screw Threads", tap, "2B"), 1.27, false);
                 SetLook(doc, "Aluminum 6061", null);
             }
             catch { doc.Close(true); throw; }
             SaveNew(doc, path, $"Shaft, {hex.Name}{(rounded ? " rounded (ThunderHex)" : "")}, {lenMm:0.#} mm, ends tapped {tap} (Shaper)");
+            return path;
+        }
+
+        // Tapped holes in both ends (z = 0 and z = L, cm) of a part along +Z: a point on each end plane, drilled in.
+        // through: one hole from end to end.
+        void TapEnds(PartComponentDefinition cd, double L, (string Type, string Name, string Class) tap, double deep, bool through)
+        {
+            var xy = cd.WorkPlanes[3];
+            var holes = cd.Features.HoleFeatures;
+            var tapInfo = holes.CreateTapInfo(true, tap.Type, tap.Name, tap.Class, through, through ? Type.Missing : deep);
+            foreach (var (z, dir) in new[] { (0.0, PartFeatureExtentDirectionEnum.kNegativeExtentDirection), (L, PartFeatureExtentDirectionEnum.kPositiveExtentDirection) })
+            {
+                object plane = xy;
+                if (z > 0) { var wp = cd.WorkPlanes.AddByPlaneAndOffset(xy, z); wp.Visible = false; plane = wp; }
+                var ps = SketchOn(cd, plane);
+                var pts = App.TransientObjects.CreateObjectCollection();
+                pts.Add(ps.SketchPoints.Add(ps.ModelToSketchSpace(_tg.CreatePoint(0, 0, z)), true));
+                var place = holes.CreateSketchPlacementDefinition(pts);
+                if (through) { holes.AddDrilledByThroughAllExtent(place, tapInfo, dir); return; }
+                holes.AddDrilledByDistanceExtent(place, tapInfo, deep, dir);
+            }
+        }
+
+        // A round standoff along +Z from the origin, tapped at both ends.
+        public string StandoffFile(StandoffPlan s)
+        {
+            var tap = Fasteners.Tap(s.A.Thread);
+            string path = IOPath.Combine(GeneratedDir, Safe($"Standoff {tap.Name} x {s.OdMm:0.##} x {s.LenMm:0.##}mm tapped") + ".ipt");
+            if (IOFile.Exists(path)) return path;
+            var doc = NewPart();
+            try
+            {
+                var cd = doc.ComponentDefinition;
+                var sk = SketchOn(cd, cd.WorkPlanes[3]);
+                sk.SketchCircles.AddByCenterRadius(_tg.CreatePoint2d(0, 0), s.OdMm / 20);
+                Extrude(cd, sk, s.LenMm / 10, PartFeatureOperationEnum.kNewBodyOperation);
+                TapEnds(cd, s.LenMm / 10, tap, s.TapMm / 10, s.Through);
+                SetLook(doc, "Aluminum 6061", null);
+            }
+            catch { doc.Close(true); throw; }
+            SaveNew(doc, path, $"Standoff, {s.OdMm:0.##} mm OD x {s.LenMm:0.##} mm, tapped {tap.Name} {(s.Through ? "through" : $"{s.TapMm:0.#} mm deep each end")} (Shaper)");
             return path;
         }
 

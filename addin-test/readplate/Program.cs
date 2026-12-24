@@ -6,7 +6,6 @@ using System.Runtime.InteropServices;
 using System.Text.Json.Nodes;
 using ShaperAddIn;
 
-namespace ShaperAddIn { public class ShaperException : Exception { public ShaperException(string m) : base(m) { } } }
 
 static class Program
 {
@@ -20,7 +19,7 @@ static class Program
         GetActiveObject(ref clsid, IntPtr.Zero, out var o);
         var app = (Inventor.Application)o;
         var plate = PocketCad.ReadPlate(app, PocketCad.Find(app, args[0]));
-        var plan = PocketCad.Compute(plate, new PocketSettings());
+        var plan = PocketCad.Compute(plate, new PocketSettings())[0];
         File.WriteAllText(args[1], new JsonObject
         {
             ["outer"] = plate.Outer.ToText(),

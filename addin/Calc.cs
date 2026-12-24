@@ -89,6 +89,26 @@ namespace ShaperAddIn
         public static double RequiredLength(double grip, ThreadSpec t, double? nutHeight) =>
             nutHeight.HasValue ? grip + nutHeight.Value + t.Pitch : grip + t.Nominal;
 
+        // Two plain holes in line, the smaller one at the tap drill of a screw that fits through the other: that screw.
+        // (Drills are tapped at nominal - pitch; M4's close clearance is only 0.1 mm off M5's tap drill.)
+        public static ThreadSpec TapFor(double tapMm, double clearMm, string sys) =>
+            Fits(clearMm, sys).Where(f => !f.Tapped).Select(f => f.Thread).FirstOrDefault(t => Math.Abs(t.Nominal - t.Pitch - tapMm) < 0.09);
+
+        // How deep a tapped standoff is threaded from each end; true: all the way through (short ones).
+        public static (double Mm, bool Through) StandoffTap(double lenMm, ThreadSpec t)
+        {
+            double deep = Math.Max(12.7, 2.5 * t.Nominal);
+            return lenMm < 2 * deep + 5 ? (lenMm / 2, true) : (deep, false);
+        }
+
+        // Room for a full diameter of thread from each end, with the screws' tips apart.
+        public static bool StandoffFits(double lenMm, ThreadSpec t) => lenMm >= 2 * t.Nominal + 2;
+
+        // The thread as Inventor's hole tables name it: (type, designation, class).
+        public static (string Type, string Name, string Class) Tap(ThreadSpec t) => t.Sys == "metric"
+            ? ("ISO Metric profile", FormattableString.Invariant($"{t.Name}x{t.Pitch:0.##}"), "6H")
+            : ("ANSI Unified Screw Threads", t.Name.Replace("#", ""), "2B");
+
         public static double? PickLength(IEnumerable<double> available, double needed)
         {
             var fits = available.Where(x => x >= needed - 1e-6).ToList();
@@ -168,7 +188,13 @@ namespace ShaperAddIn
             return outp;
         }
 
-        public static double GearCenter(int z1, int z2, double? module, double? dp) =>
-            module.HasValue ? module.Value * (z1 + z2) / 2 : (z1 + z2) / (2 * dp.Value) * 25.4;
+        public static readonly string[] Gears = { "20 DP", "32 DP", "Module 0.8", "Module 1", "Module 1.5" };
+
+        public static double GearCenter(int z1, int z2, string gears)
+        {
+            var p = gears.Split(' ');
+            return p[1] == "DP" ? (z1 + z2) / (2 * double.Parse(p[0], CultureInfo.InvariantCulture)) * 25.4
+                                : double.Parse(p[1], CultureInfo.InvariantCulture) * (z1 + z2) / 2;
+        }
     }
 }

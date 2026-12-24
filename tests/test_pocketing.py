@@ -20,10 +20,10 @@ def plate():
     return outer, holes
 
 
-@pytest.fixture(scope="module", params=["uniform", "spokes"])
-def layout(request):
+@pytest.fixture(scope="module")
+def layout():
     outer, holes = plate()
-    s = PocketSettings(style=request.param)
+    s = PocketSettings()
     return outer, holes, s, make_layout(outer, holes, s)
 
 
@@ -99,3 +99,19 @@ def test_refusing_a_stale_plan_puts_the_old_pockets_back(monkeypatch):
     with pytest.raises(RuntimeError, match="changed since planning"):
         pocketing.apply(None, doc, "old")
     assert (feature.Name, feature.Suppressed, sketch.Name) == ("Lightening Pockets", False, "Lightening Pockets Sketch")
+
+
+def test_spokes_go_to_shaper_with_only_the_sizes_given(monkeypatch):
+    from inventor_mcp import server
+
+    sent = []
+    monkeypatch.setattr(server, "resolve_document", lambda app, part, kinds: SimpleNamespace(FullFileName=f"C:/{part}.ipt", DisplayName=part))
+    monkeypatch.setattr(server, "_plan_in_shaper", lambda auto, doc, opts: sent.append(opts))
+    monkeypatch.setattr(server, "_shaper", lambda app: "shaper")
+    server.plan_lightening_pockets(SimpleNamespace(), "UNO", style="spokes", match_part="TRES", look=2, web_mm=7)
+    assert sent == [{"style": "spokes", "web_mm": 7, "large_opening_margin_mm": 15.0, "look": 2, "match_path": "C:/TRES.ipt"}]
+    with pytest.raises(server.InventorError, match="only work with style 'spokes'"):
+        server.plan_lightening_pockets(SimpleNamespace(), "UNO", match_part="TRES")
+    monkeypatch.setattr(server, "_shaper", lambda app: None)
+    with pytest.raises(server.InventorError, match="Shaper"):
+        server.plan_lightening_pockets(SimpleNamespace(), "UNO", style="spokes")

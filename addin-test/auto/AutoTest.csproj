@@ -12,6 +12,7 @@
   <ItemGroup>
     <Compile Include="Program.cs;..\..\addin\*.cs" />
     <PackageReference Include="NetTopologySuite" Version="2.5.0" />
+    <PackageReference Include="Clipper2" Version="2.0.0" />
     <Reference Include="Autodesk.Inventor.Interop"><HintPath>C:\Program Files\Autodesk\Inventor 2027\Bin\Public Assemblies\Autodesk.Inventor.Interop.dll</HintPath></Reference>
   </ItemGroup>
 </Project>

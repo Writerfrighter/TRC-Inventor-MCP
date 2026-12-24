@@ -220,8 +220,22 @@ namespace ShaperAddIn
 
         static string Fmt(double mm, string sys) => sys == "metric" ? $"{mm:0.#} mm" : $"{mm / 25.4:0.###}\"";
 
+        const string TappedStandoff = "Tapped standoff";
+
+        // Tapped standoffs instead of bolts, nuts and spacers, wherever they fit.
+        internal static void UseStandoffs(IEnumerable<CardLine> lines)
+        {
+            foreach (var l in lines)
+                if (l.Pills.FirstOrDefault(p => p.Label == "Nut") is Pill nut && nut.Options.IndexOf(TappedStandoff) is int i and >= 0)
+                {
+                    nut.Index = i;
+                    l.Changed(nut);
+                }
+        }
+
         // nutAlways: auto mode, where a bolt through clearance holes needs a nut whatever the card last used
-        CardLine BoltLine(Edge e1, Edge e2, bool nutAlways = false)
+        // standoffs: nothing but air between the two holes' plates, so a tapped standoff can go there
+        CardLine BoltLine(Edge e1, Edge e2, bool nutAlways = false, bool standoffs = true)
         {
             var line = new CardLine { Kind = "bolt" };
             var pLen = new Pill { Label = "Length" };
@@ -231,12 +245,30 @@ namespace ShaperAddIn
             string thread = null;  // null until picked: Shaper chooses (10-24, or 10-32 in COTS parts)
             line.Pills.AddRange(new[] { pLen, pHead, pNut, pSys });
             BoltPlan plan = null;
+            StandoffPlan standoff = null;
             double? len = null;
+            StandoffPlan Standoff() => _core.PlanStandoff(e1, e2, _core.BoltSystem(e1), pHead.Index == 0 ? "screw" : "button", thread);
 
             void Plan()
             {
+                standoff = null;
                 try
                 {
+                    if (pNut.Value == TappedStandoff)
+                    {
+                        plan = null;
+                        standoff = Standoff() ?? throw new ShaperException("A tapped standoff doesn't fit here with this thread.");
+                        var (a, b) = (standoff.A, standoff.B);
+                        string s = a.Thread.Sys, la = Fmt(a.Screw.Len.Value, s), lb = Fmt(b.Screw.Len.Value, s);
+                        pSys.Options = a.Threads;
+                        pSys.Index = a.Threads.IndexOf(a.Thread.Name);
+                        pLen.Options = new() { la };
+                        pLen.Index = 0;
+                        line.Title = $"Tapped standoff: {a.Thread.Name} x {Fmt(standoff.LenMm, s)} + {(la == lb ? "2 " : "")}{(a.Head == "screw" ? "SHCS" : "BHCS")} x {la}{(la == lb ? "" : " and " + lb)}";
+                        line.Note = $"{standoff.OdMm:0.##} mm OD, generated, aluminum, tapped {(standoff.Through ? "through" : $"{standoff.TapMm:0.#} mm deep each end")} · {a.Screw.Len.Value - a.Grip * 10:0.#} mm of thread · no nut or spacer";
+                        line.Error = null;
+                        return;
+                    }
                     plan = _core.PlanBolt(e1, e2, _core.BoltSystem(e1), pHead.Index == 0 ? "screw" : "button", pNut.Index == 0, len, thread);
                     string sys = plan.Thread.Sys;
                     pSys.Options = plan.Threads;
@@ -245,9 +277,10 @@ namespace ShaperAddIn
                     pLen.Index = plan.Screws.IndexOf(plan.Screw);
                     line.Title = $"{(plan.Two ? "Bolt the stack" : "Bolt")}: {plan.Thread.Name} {(plan.Head == "screw" ? "SHCS" : "BHCS")} x {Fmt(plan.Screw.Len.Value, sys)}"
                                  + (plan.Nut ? " + nylock" : "");
-                    var notes = new List<string> { $"{plan.Grip * 10:0.##} mm stack", $"needs {Fmt(plan.NeedMm, sys)}" };
-                    if (plan.Screw.Len < plan.NeedMm - 1e-6) notes.Add("too short for a full nut");
+                    var notes = new List<string> { $"{plan.Grip * 10:0.##} mm {(plan.ThreadMm != null ? "to the thread" : "stack")}", $"needs {Fmt(plan.NeedMm, sys)}" };
+                    if (plan.Nut && plan.Screw.Len < plan.NeedMm - 1e-6) notes.Add("too short for a full nut");
                     if (plan.Tapped) notes.Add("hole looks tapped: no nut");
+                    if (plan.ThreadMm is double hold) notes.Add($"{(hold < plan.Thread.Nominal - 0.05 ? "⚠ only " : "")}{hold:0.#} mm of thread");
                     if (plan.HeadSwapped) notes.Add("no button head that long: socket head");
                     if (plan.GapMm is double gap) notes.Add($"{gap:0.##} mm gap: add a spacer");
                     line.Note = string.Join(" · ", notes);
@@ -263,25 +296,29 @@ namespace ShaperAddIn
 
             Plan();
             if (plan == null && line.Error != null && line.Error.StartsWith("No screw fits")) return null;
+            if (standoffs && e2 != null && plan is not { Tapped: true })
+                try { if (Standoff() != null) pNut.Options.Add(TappedStandoff); }
+                catch (Exception e) { Log.Write("standoff: " + e.Message); }   // no screws that suit it: not offered
             line.Changed = p =>
             {
                 len = p == pLen && plan != null ? plan.Screws[pLen.Index].Len : null;
                 if (p != pLen)
                 {
                     _core.Settings["head"] = pHead.Index == 0 ? "screw" : "button";
-                    _core.Settings["nut"] = pNut.Index == 0;
-                    if (p == pSys && plan != null)
+                    if (pNut.Value != TappedStandoff) _core.Settings["nut"] = pNut.Index == 0;   // it depends on the gap: not a default
+                    if (p == pSys)
                     {
-                        thread = plan.Threads[pSys.Index];
+                        thread = pSys.Value;
                         _core.Settings["system"] = thread.StartsWith("M") ? "metric" : "inch";
                     }
                     _core.SaveSettings();
                 }
                 Plan();
             };
-            line.Preview = () => plan == null ? null : _core.PreviewBolt(plan);
+            line.Preview = () => standoff != null ? _core.PreviewStandoff(standoff) : plan == null ? null : _core.PreviewBolt(plan);
             line.Commit = () =>
             {
+                if (standoff != null) { _core.CommitStandoff(standoff); return line.Title; }
                 string warn = _core.CommitBolt(plan);
                 return line.Title.Substring(line.Title.IndexOf(':') + 2) + (warn != "" ? ". " + warn : "");
             };
@@ -907,7 +944,7 @@ namespace ShaperAddIn
             }
             var a = first[0];
             var z = last[0];
-            if (a.R * 20 > 9 || Safe(() => BoltLine(CounterboreOr(a, a.Low), z.High, nutAlways: true)) is not CardLine bolt) return lines;
+            if (a.R * 20 > 9 || Safe(() => BoltLine(CounterboreOr(a, a.Low), z.High, nutAlways: true, standoffs: plates.Count == 2)) is not CardLine bolt) return lines;
             lines.Add(bolt);
             if (bolt.Error != null) return lines;   // no bolt (e.g. none that long): no spacers either
             // a spacer in every gap between plates, around the bolt
@@ -917,12 +954,20 @@ namespace ShaperAddIn
                 var from = plates[i][0];
                 double gap = (plates[i + 1].Min(h => h.TLow) - from.THigh) * 10;
                 if (gap < 0.3) continue;
-                double id = from.R * 20, od = Core.SpacerOd(id, sys);
+                double id = Math.Max(from.R, plates[i + 1][0].R) * 20, od = Core.SpacerOd(id, sys);
                 var line = new CardLine { Kind = "spacer", Title = $"Spacer {id:0.##} ID x {od:0.##} OD x {gap:0.##} mm", Note = "generated, aluminum" };
                 line.Preview = () => _core.PreviewSpacer(from.High, s.N, id, od, gap);
                 line.Commit = () => { _core.CommitSpacer(from.High, s.N, id, od, gap); return line.Title; };
                 lines.Add(line);
             }
+            var replan = bolt.Changed;
+            bolt.Changed = p =>
+            {
+                replan(p);
+                if (p.Label != "Nut") return;
+                foreach (var use in lines.Where(l => l.Kind == "spacer").Select(l => l.Pills.FirstOrDefault(x => x.Label == "Use")))
+                    if (use != null) use.Index = p.Value == TappedStandoff ? 1 : 0;   // the standoff takes the spacer's place
+            };
             return lines;
         }
 

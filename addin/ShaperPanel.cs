@@ -2,6 +2,7 @@
 // Calculator, Check and Settings. Inserting happens on the cards in the model.
 
 using System;
+using System.Text.Json;
 using System.Collections.Generic;
 using System.Drawing;
 using System.Globalization;
@@ -44,12 +45,13 @@ namespace ShaperAddIn
         InfoCard _calcOut;
         CardList _issues;
         Field _web, _edge, _hole, _corner;
-        PillPicker _style;
+        PillPicker _style, _open, _look;
         TextLine _pocketPart;
         PictureBox _pocketPic;
         InfoCard _pocketOut;
-        string _pocketPath;
-        PocketPlan _plan;
+        List<string> _pocketPaths;      // the plate, and the one to match
+        List<PocketPlan> _plans;        // what the preview found, best first
+        PocketPlan Plan => _plans?[Math.Min(_look.Index, _plans.Count - 1)];
         bool _busy;
         List<Issue> _issueList = new();
 
@@ -231,13 +233,29 @@ namespace ShaperAddIn
             Field Num(string v) { var f = new Field("") { Width = 70 }; f.Box.Text = v; f.Anchor = AnchorStyles.Left | AnchorStyles.Top; return f; }
             _web = Num("6"); _edge = Num("6"); _hole = Num("8"); _corner = Num("3.2");
             _style = new PillPicker("Style", new[] { "Uniform", "Spokes" });
-            _pocketPart = new TextLine("Select a plate (or open a part), then Preview.", false, 9f, FontStyle.Bold);
+            _open = new PillPicker("Openness", new[] { "Auto", "Tight", "Medium", "Open" }) { Visible = false };
+            _look = new PillPicker("Look", new[] { "1" }) { Visible = false };
+            var edit = new PillButton("Edit look", () =>
+            {
+                try { System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo("notepad.exe", $"\"{McpPockets.TastePath()}\"")); Say("Save the file, then Preview."); }
+                catch (Exception e) { Say(e.Message); }
+            }) { Visible = false };
+            _style.Changed += () =>
+            {
+                var s = PocketSettings.For(_style.Index == 0 ? "uniform" : "spokes");
+                string T(double v) => v.ToString("0.##", CultureInfo.InvariantCulture);
+                (_web.Box.Text, _edge.Box.Text, _hole.Box.Text, _corner.Box.Text) = (T(s.Web), T(s.EdgeMargin), T(s.HoleMargin), T(s.CornerRadius));
+                _open.Visible = edit.Visible = !s.Uniform;
+                _look.Visible = false;
+            };
+            _look.Changed += () => { if (_plans != null) ShowPlan(); };
+            _pocketPart = new TextLine("Select a plate (or two that pair up), then Preview.", false, 9f, FontStyle.Bold);
             _pocketOut = new InfoCard();
             _pocketPic = new PictureBox { SizeMode = PictureBoxSizeMode.Zoom, BackColor = Theme.Bg, MinimumSize = new Size(0, 160) };
             return StackFill(Theme.Panel, new Padding(12), _pocketPic,
                 _pocketPart,
                 Row(Labeled("Web (mm)", _web), Labeled("Edge", _edge), Labeled("Holes", _hole), Labeled("Corner R", _corner)),
-                Row(_style),
+                Row(_style, _open, _look, edit),
                 Row(new PillButton("Preview", () => Pockets("plan", true), accent: true),
                     new PillButton("Apply", () => Pockets("apply", false)),
                     new PillButton("Remove", () => Pockets("remove", false))),
@@ -253,83 +271,92 @@ namespace ShaperAddIn
                 var app = _core.App;
                 if (action == "remove")
                 {
-                    string path = _pocketPath ?? _core.PocketPart();
-                    var removed = PocketCad.Remove(app, path);
+                    var removed = (_pocketPaths ?? _core.PocketParts()).SelectMany(p => PocketCad.Remove(app, p)).ToList();
                     _pocketOut.SetLines(removed.Count > 0 ? $"Removed {string.Join(", ", removed)}" : "No Shaper pockets on this part.");
                     Say(removed.Count > 0 ? "Pockets removed. Ctrl+Z brings them back." : "Nothing to remove.");
                     return;
                 }
                 if (action == "apply")
                 {
-                    if (_plan == null || _plan.Plate.Path != _pocketPath || !SameSettings(_plan.S, Settings()))
+                    if (_plans == null || !SameSettings(Plan.S, Settings()))
                     {
                         Say("Preview first (the settings changed since the last preview).");
                         return;
                     }
-                    var r = PocketCad.Apply(app, _plan);
-                    var lines = new List<string>
+                    var lines = new List<string>();
+                    foreach (var p in new[] { Plan, Plan.Match })
                     {
-                        $"Cut {r.Pockets} pockets: {r.MassBeforeG - r.MassAfterG:0.0} g removed ({r.MassBeforeG:0.0} -> {r.MassAfterG:0.0} g)",
-                        $"{r.CornersFilleted}/{r.Corners} corners filleted, {r.Lines} lines + {r.Arcs} arcs, {r.Seconds:0.0} s",
-                    };
-                    if (r.Warning != null) lines.Add(r.Warning);
-                    _pocketOut.SetLines(lines.ToArray());
-                    Say("Pockets cut. Ctrl+Z undoes the whole cut.");
+                        if (p == null) continue;
+                        var r = PocketCad.Apply(app, p);
+                        if (Plan.Match != null) lines.Add(p.Plate.Name);
+                        lines.Add($"Cut {r.Pockets} pockets: {r.MassBeforeG - r.MassAfterG:0.0} g removed ({r.MassBeforeG:0.0} -> {r.MassAfterG:0.0} g)");
+                        lines.Add($"{r.CornersFilleted}/{r.Corners} corners filleted, {r.Lines} lines + {r.Arcs} arcs, {r.Seconds:0.0} s");
+                        if (r.Warning != null) lines.Add(r.Warning);
+                        _pocketOut.SetLines(lines.ToArray());       // after each plate, in case the second one fails
+                    }
+                    Say(Plan.Match == null ? "Pockets cut. Ctrl+Z undoes the whole cut." : "Both plates cut. Ctrl+Z in each part undoes its cut.");
                     return;
                 }
                 // preview: read on Inventor's thread, search on worker threads, show here
-                if (fromSelection || _pocketPath == null) _pocketPath = _core.PocketPart();
-                _pocketPart.Text = System.IO.Path.GetFileName(_pocketPath);
+                var settings = Settings();
+                if (fromSelection || _pocketPaths == null) _pocketPaths = _core.PocketParts();
+                if (settings.Uniform) _pocketPaths = _pocketPaths.Take(1).ToList();
+                _pocketPart.Text = string.Join(" + ", _pocketPaths.Select(System.IO.Path.GetFileName));
                 _pocketPart.Invalidate();
                 var sw = System.Diagnostics.Stopwatch.StartNew();
-                var plate = PocketCad.ReadPlate(app, PocketCad.Find(app, _pocketPath));
+                var plates = _pocketPaths.Select(p => PocketCad.ReadPlate(app, PocketCad.Find(app, p))).ToList();
                 double readS = sw.Elapsed.TotalSeconds;
-                var settings = Settings();
-                Say("Planning pockets…");
+                Say(settings.Uniform ? "Planning pockets…" : "Planning pockets… (a few seconds)");
                 _busy = true;
-                System.Threading.Tasks.Task.Run(() =>
-                {
-                    var plan = PocketCad.Compute(plate, settings);
-                    var title = $"{plate.Name}: {plan.Layout.Pockets.Count} pockets, ~{plan.RemovedG:0.0} g removed";
-                    return (plan, img: (Image)ShaperAddIn.Pockets.Render(plate.Outer, plate.Holes, plan.Layout, title));
-                }).ContinueWith(t => BeginInvoke(new Action(() =>
+                System.Threading.Tasks.Task.Run(() => PocketCad.Compute(plates[0], settings, plates.Count > 1 ? plates[1] : null))
+                    .ContinueWith(t => BeginInvoke(new Action(() =>
                 {
                     _busy = false;
                     if (t.IsFaulted) { var e = t.Exception.GetBaseException(); Say("Pockets failed: " + e.Message); Log.Write("pockets: " + e); return; }
-                    var (plan, img) = t.Result;
-                    _plan = plan;
-                    var old = _pocketPic.Image;
-                    _pocketPic.Image = img;
-                    old?.Dispose();
-                    var lines = new List<string>
-                    {
-                        $"{plan.Layout.Pockets.Count} pockets, about {plan.RemovedG:0.0} g off ({plan.PlateG:0.0} -> {plan.PlateG - plan.RemovedG:0.0} g)",
-                        $"{plate.ThicknessMm:0.###} mm plate, {plate.Holes.Count} holes kept solid",
-                    };
-                    if (plate.Skipped != null) lines.Add($"Outline had curves I can't read ({plate.Skipped}); keep-outs near them are approximate.");
-                    if (plate.HadPockets) lines.Add("This part already has pockets; Apply replaces them.");
-                    _pocketOut.SetLines(lines.ToArray());
-                    Say($"Preview ready in {sw.Elapsed.TotalSeconds:0.0} s (read {readS:0.0} s, layout {plan.Seconds:0.0} s).");
+                    _plans = t.Result;
+                    _look.Options = Enumerable.Range(1, _plans.Count).Select(i => $"{i} of {_plans.Count}").ToList();
+                    _look.Index = 0;
+                    _look.Visible = _plans.Count > 1;
+                    ShowPlan();
+                    Say($"Preview ready in {sw.Elapsed.TotalSeconds:0.0} s (read {readS:0.0} s, layout {Plan.Seconds:0.0} s).");
                 })));
             }
             catch (Exception e) { _busy = false; Say(e.Message); Log.Write("pockets: " + e); }
+        }
+
+        void ShowPlan()
+        {
+            var old = _pocketPic.Image;
+            _pocketPic.Image = PocketCad.Picture(Plan);
+            old?.Dispose();
+            var lines = new List<string>();
+            foreach (var p in new[] { Plan, Plan.Match })
+            {
+                if (p == null) continue;
+                if (Plan.Match != null) lines.Add(p.Plate.Name);
+                lines.Add($"{p.Layout.Pockets.Count} pockets, about {p.RemovedG:0.0} g off ({p.PlateG:0.0} -> {p.PlateG - p.RemovedG:0.0} g)");
+                lines.Add($"{p.Plate.ThicknessMm:0.###} mm plate, {p.Plate.Holes.Count} holes kept solid");
+                if (p.Plate.Skipped != null) lines.Add($"Outline had curves I can't read ({p.Plate.Skipped}); keep-outs near them are approximate.");
+                if (p.Plate.HadPockets) lines.Add("This part already has pockets; Apply replaces them.");
+            }
+            _pocketOut.SetLines(lines.ToArray());
         }
 
         PocketSettings Settings()
         {
             var inv = CultureInfo.InvariantCulture;
             double N(Field f, double def) => double.TryParse(f.Box.Text, NumberStyles.Float, inv, out var v) && v > 0 ? v : def;
-            var s = new PocketSettings
-            {
-                Web = N(_web, 6), EdgeMargin = N(_edge, 6), HoleMargin = N(_hole, 8), CornerRadius = N(_corner, 3.2),
-                Style = _style.Index == 0 ? "uniform" : "spokes",
-            };
+            var s = PocketSettings.For(_style.Index == 0 ? "uniform" : "spokes");
+            (s.Web, s.EdgeMargin, s.HoleMargin, s.CornerRadius) = (N(_web, s.Web), N(_edge, s.EdgeMargin), N(_hole, s.HoleMargin), N(_corner, s.CornerRadius));
+            s.Taste = McpPockets.Taste();
+            if (_open.Index > 0) s.Taste.Openness = (_open.Index - 1) / 2.0;
             s.MinWidth = Math.Max(s.MinWidth, 2 * s.CornerRadius);   // a pocket must fit two corner radii
             return s;
         }
 
         static bool SameSettings(PocketSettings a, PocketSettings b) =>
-            a.Web == b.Web && a.EdgeMargin == b.EdgeMargin && a.HoleMargin == b.HoleMargin && a.CornerRadius == b.CornerRadius && a.Style == b.Style;
+            a.Web == b.Web && a.EdgeMargin == b.EdgeMargin && a.HoleMargin == b.HoleMargin && a.CornerRadius == b.CornerRadius && a.Style == b.Style &&
+            JsonSerializer.Serialize(a.Taste, new JsonSerializerOptions { IncludeFields = true }) == JsonSerializer.Serialize(b.Taste, new JsonSerializerOptions { IncludeFields = true });
 
         // --- calculator ---------------------------------------------------------------------------
         Control CalculatorPage()
@@ -341,7 +368,7 @@ namespace ShaperAddIn
             _z2 = new Field("Teeth B") { Width = 80 };
             _z2.Box.Text = "36";
             _loop = new PillPicker("Belt", Calc.Belts.Keys.Concat(Calc.Chains.Keys));
-            _gear = new PillPicker("Gears", new[] { "20 DP", "32 DP", "Module 0.8", "Module 1", "Module 1.5" });
+            _gear = new PillPicker("Gears", Calc.Gears);
             _calcOut = new InfoCard();
             foreach (var f in new[] { _center, _z1, _z2 }) { f.Box.TextChanged += (_, _) => Calculate(); f.Anchor = AnchorStyles.Left | AnchorStyles.Top; }
             _loop.Changed += Calculate;
@@ -383,9 +410,7 @@ namespace ShaperAddIn
             var lines = new List<string> { $"{name}, {z1}T : {z2}T at {c:0.00} mm" };
             foreach (var (count, center, delta) in Calc.SizeLoop(c, z1, z2, pitch, chain))
                 lines.Add($"  {count}{(chain ? " links" : "T belt")} -> C {center:0.00} mm ({delta:+0.00;-0.00})");
-            var gp = _gear.Value.Split(' ');
-            double gc = gp[1] == "DP" ? Calc.GearCenter(z1, z2, null, double.Parse(gp[0], inv)) : Calc.GearCenter(z1, z2, double.Parse(gp[1], inv), null);
-            lines.Add($"Gears {z1}T + {z2}T, {_gear.Value}: C {gc:0.000} mm");
+            lines.Add($"Gears {z1}T + {z2}T, {_gear.Value}: C {Calc.GearCenter(z1, z2, _gear.Value):0.000} mm");
             _calcOut.SetLines(lines.ToArray());
         }
 

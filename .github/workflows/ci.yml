@@ -43,3 +43,5 @@ jobs:
         run: dotnet run --project addin-test/NamesTest.csproj -c Release
       - name: Shaper pocket planner matches the Python one
         run: dotnet run --project addin-test/pockets -c Release -- tests/pocket_baseline.json
+      - name: Shaper CAM recipes and toolpath safety check
+        run: dotnet run --project addin-test/cam -c Release

@@ -97,7 +97,7 @@ Each is read from the environment variable first (that's how the Claude Desktop 
 { "enable_scripting": true }
 ```
 
-Values accept `true/false`, `1/0`, `yes/no` and `on/off`. Restart the client after changing them. `inventor_status` reports `scripting_enabled`, so you can check which way it took.
+Values accept `true/false`, `1/0`, `yes/no` and `on/off`. Restart the client after changing them. `inventor_status` reports `scripting_enabled`, so you can check which way it took, and the `version` and `folder` of the server that's running.
 
 You can also turn individual tools off in your client: in Claude Code with a permission deny rule (`mcp__plugin_inventor-mcp_inventor__run_inventor_script`), in Codex with `enabled_tools` under the plugin's MCP server in `~/.codex/config.toml`.
 
@@ -126,6 +126,7 @@ You can also turn individual tools off in your client: in Claude Code with a per
 | Assemblies | `get_assembly_tree`, `get_bill_of_materials`, `place_component`, `transform_component`, `set_component_state` (visible / suppressed / grounded), `delete_component`, `replace_component`, `list_constraints`, `add_origin_constraint`, `add_joint`, `find_geometry`, `edit_constraint` (constraints and joints), `add_face_constraint`, `check_interference`, `measure` |
 | Lightening pockets | `plan_lightening_pockets` (preview image + mass estimate; changes nothing), `apply_lightening_pockets`, `remove_lightening_pockets` |
 | Auto-assembly (needs Shaper) | `plan_auto_assembly` (what would go in and what doesn't fit; inserts nothing), `apply_auto_assembly` |
+| Parts and hardware (needs Shaper) | `search_parts` (the CAD library, by name, size or part number), `insert_part` (a bolt, bearing, shaft or belt in the holes you name or select), `size_drive` (belt, chain and gear sizes), `check_hardware` (broken constraints and joints, loose fasteners) |
 | Export & drawings | `export_document` (.stp, .igs, .sat, .stl, .obj, .pdf, .dwg, .dxf, .png), `export_parts` (every part in an assembly, or sheet-metal flat patterns to DXF), `create_drawing` |
 | Build docs | `render_part_thumbnails`, `find_subassemblies`, `render_parts_panel`, `render_exploded_view`, `render_group_explode` (drawn in a hidden scratch assembly; your files are never touched). Images go to `Documents\InventorMCP\<assembly>\` |
 | Long calls | `job_result`: collects the result of any call that answered `still_running` |
@@ -171,6 +172,21 @@ Inventor 2027.2 Professional ships its own local MCP server (`Bin\AutodeskAssist
 
 Needs MCP Python SDK 2.x; on 1.x this part is skipped.
 
+### CAM for flat plates (Shaper buttons, not a chat tool)
+
+Set the plate's material, save it, and click **Add CAM** on the Shaper tab. Shaper picks the team's Omio router program for that material, adds it and has Inventor CAM calculate it:
+
+| | Speed | Feed | Depth per pass | Up to |
+|---|---|---|---|---|
+| Aluminum | 20,000 rpm | 1270 mm/min | 1.27 mm | 6.4 mm thick |
+| Polycarbonate | 22,000 rpm | 1905 mm/min | 2.54 mm | 12.7 mm thick |
+
+- **Always simulate it before you cut.** Shaper checks that the toolpaths stay out of the part and go all the way through it. It doesn't check clamps, screws or the table, and the program has no tabs holding the part.
+- **If the check fails, nothing changes:** the part's file is put back exactly as it was, and the message says why.
+- **Holes under 4.3 mm** only get a 1/8" pilot hole, because the program's lead-in doesn't fit. Holes under 3.1 mm are left out. Both are reported.
+- **Refused:** parts that already have a CAM setup, aren't plain flat plates (countersinks, chamfers, blind pockets, bends), are used by an open assembly, or are any other material.
+- Inventor has no official way to create CAM operations, so Shaper writes Inventor CAM's own data into the part file. It was tested with Inventor 2027.2 only.
+
 ### Lightening pockets
 
 `plan_lightening_pockets` lays a triangular truss over a flat plate and returns a preview plus the estimated mass saved. `apply_lightening_pockets` then cuts it as one **Lightening Pockets** through-cut, with the corners rounded by a real Inventor **Pocket Fillets** feature, so they stay editable. `remove_lightening_pockets` takes them back out. The pocket sketch is deliberately left without dimensions: to change the pockets, re-plan and re-apply.
@@ -180,18 +196,31 @@ Needs MCP Python SDK 2.x; on 1.x this part is skipped.
 - **Hole support (default `uniform` style):** webs stay one width everywhere. A pocket that would run into a hole's keep-out is trimmed with a single straight edge along one of the truss's three directions, so each hole sits in a solid pad that is part of the truss.
 - **Rows of bolt holes:** three or more equal, closely spaced holes in a line (like a mounting column) are treated as one band, and pockets next to them are cut parallel to the row. That leaves clean partial triangles beside the column instead of slivers.
 - **Truss angle:** `truss_angle_deg` pins the orientation: 0 gives triangles with a horizontal edge, 30 points them sideways. By default both are tried.
-- **`spokes` style:** pockets wrap around holes and each hole gets up to 3 spokes into the truss. It removes a little less, and looks more organic.
+- **`spokes` style:** ribs between the holes instead of an even grid. See below.
 - **No slivers:** pockets narrower than 12 mm are dropped, and corners are cutter-safe at 3.2 mm, which suits a ¼" bit (pass `corner_radius_mm=1.6` for ⅛").
 - **Symmetric plates:** if the plate is mirror-symmetric, the layout search prefers a symmetric pattern.
 - **Very acute corners:** corners narrower than about 37° keep their rounding in the sketch, because a 3D fillet there tends to fail and leave a sharp corner.
 - **Safe re-runs:** applying again replaces earlier pockets, but only after the new ones succeed. On any failure the part is left exactly as it was.
 - **Mass check:** the result reports mass before and after, compared against the plan.
 
+**`spokes` style.** Modelled on the team's hand-pocketed 2026 shooter sideplates, and picked for looks rather than weight. Ribs aim at hole centres, run on straight through them, and meet in pairs at the plate's edge; every hole is held from all sides, and crowded holes stay solid. It needs the Shaper add-in and takes a few seconds. The sizes are those sideplates': 0.3" ribs, 0.2" around holes and edges, 2.2 mm corners (so a bit of 4 mm or less).
+
+- **Several looks:** it finds up to 4 different layouts. Flip through them with **Look** on Shaper's Pockets page, or ask for `look=2` in chat.
+- **Two plates that pair up:** select both in the assembly and press Preview, or pass `match_part`. They get the same ribs, even if one is mirrored or drawn somewhere else, and Apply cuts both.
+- **Openness:** wide plates get a few large pockets, narrow arms a tight zigzag. **Openness** (`openness`, 0 to 1) overrides that.
+- **Your own taste:** **Edit look** opens `%LOCALAPPDATA%\Shaper\ribs.json`. Each number says how much a rule matters: 1 is normal, 2 is twice as much, 0 turns it off. Delete the file to go back to the defaults. The rules are explained at the top of [addin/Ribs.cs](addin/Ribs.cs).
+
 Pocketing only keeps clear of holes. Anything that sits flat on the plate without bolting through it (pads, belt paths, wire runs) is your call: check the preview.
 
 ### Auto-assembly
 
 `plan_auto_assembly` runs Shaper's auto-assembler (Shift+A) on the active assembly and lists the bearings, shafts, bolts, spacers, belts, gears and motors it would insert, and why any can't be made. Claude shows you the list; once you agree, `apply_auto_assembly` inserts all of it or only the lines you pick, as one undo step. If the assembly changed in between, it refuses and Claude has to plan again. Planning leaves the assembly alone, but can create the part files the plan needs. Nothing is saved for you.
+
+**Tapped holes instead of nuts.** A screw goes straight into a hole that's already tapped. Where two plates have a gap, Shaper can also use a standoff tapped at both ends and a screw from each side instead of a bolt, nut and spacer: ask for tapped standoffs, or set **Nut** to **Tapped standoff** on Shaper's Bolts row. Plates that touch are bolted unless you tap one of them first; Shaper never changes your plates.
+
+### One part at a time
+
+`insert_part` does what Shaper's card does when you click a hole: one hole takes a bolt or a bearing, two holes in line take a bolt through the stack or a shaft, and two parallel holes take a belt with a pulley on each. Name the holes, or select their edges in Inventor and ask. Claude can list what fits first, with every setting (length, head, thread, tooth counts, ...), and it inserts as one undo step. Listing creates no files; inserting adds a new screw size to your Content Center folder only if you don't have it yet. Settings changed in chat don't change your card's defaults. Shaper only gives sizes for chains, so it won't insert one.
 
 ### Long-running calls
 
@@ -204,6 +233,8 @@ Some links between Claude and your computer give up after about 60 s while Inven
 - "Set `ShooterAngle` to 35 deg and tell me if anything breaks."
 - "Check the drivetrain for interference."
 - "What would Shaper put in this gearbox? Leave out the motors."
+- "Find a 1/2 in hex bearing and put it in the hole I selected."
+- "What belt fits 18T to 36T at 100 mm?"
 - "Give me a BOM with part numbers, then fill in missing descriptions."
 - "Place `C:\TRC\Parts\Bearing.ipt` and make it coaxial with the shaft's Z axis."
 - "Export every part in this assembly to STEP for the laser cutter vendor."

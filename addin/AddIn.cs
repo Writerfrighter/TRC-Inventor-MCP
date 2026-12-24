@@ -82,6 +82,7 @@ namespace ShaperAddIn
                 Add(tab, "Tools", "Panel", "Shaper.Panel", "panel", "Show or hide the Shaper panel", () => _dock.Visible = !_dock.Visible);
                 var part = Tab(_app.UserInterfaceManager.Ribbons["Part"]);
                 Add(part, "Tools", "Pockets", "Shaper.Pockets", "pockets", "Lightening pockets for this plate", () => ShowPanel(ShaperPanel.Page.Pockets));
+                Add(part, "CAM", "Add CAM", "Shaper.Cam", "cam", "The team's Omio router program on this flat plate, for the part's material: aluminum (20,000 rpm, 1270 mm/min, 1.27 mm per pass) or polycarbonate (22,000 rpm, 1905 mm/min, 2.54 mm per pass), with a 1/8\" bit", () => CamInventor.Start(_app, Say));
                 Add(part, "Tools", "Panel", "Shaper.Panel", "panel", "Show or hide the Shaper panel", () => _dock.Visible = !_dock.Visible);
             });
             Log.Write("activated");
@@ -272,6 +273,13 @@ namespace ShaperAddIn
         // The MCP server's auto-assembly tools (McpAuto): plan the active assembly, then insert that plan's lines
         // ("[1,3]", or "null" for every line used by default).
         public string PlanAuto() => _cards?.PlanAuto() ?? McpPockets.Err("Shaper isn't started.");
+        public string PlanAutoStandoffs() => _cards?.PlanAuto(standoffs: true) ?? McpPockets.Err("Shaper isn't started.");
         public string ApplyAuto(string id, string linesJson) => _cards?.ApplyAuto(id, linesJson) ?? McpPockets.Err("Shaper isn't started.");
+
+        // The MCP server's part tools (McpCards).
+        public string SearchParts(string query, string kind, int limit) => _cards?.SearchParts(query, kind, limit) ?? McpPockets.Err("Shaper isn't started.");
+        public string InsertPart(object a, object b, string json) => _cards?.InsertPart(a, b, json) ?? McpPockets.Err("Shaper isn't started.");
+        public string SizeDrive(double centerMm, int teethA, int teethB, string drive) => Cards.SizeDrive(centerMm, teethA, teethB, drive);
+        public string CheckHardware() => _cards?.CheckHardware() ?? McpPockets.Err("Shaper isn't started.");
     }
 }

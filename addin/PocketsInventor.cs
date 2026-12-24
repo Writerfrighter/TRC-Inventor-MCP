@@ -42,6 +42,7 @@ namespace ShaperAddIn
         public Layout Layout;
         public List<Drawing> Drawings;
         public double Seconds;
+        public PocketPlan Match;        // the other plate of a matched pair, sharing these ribs
         public double RemovedG => Layout.Area * Plate.ThicknessMm / 1000 * Plate.Density;
         public double PlateG => Plate.FaceAreaMm2 * Plate.ThicknessMm / 1000 * Plate.Density;
     }
@@ -57,9 +58,9 @@ namespace ShaperAddIn
     {
         public const string PocketFeature = "Lightening Pockets", FilletFeature = "Pocket Fillets", PocketSketch = "Lightening Pockets Sketch";
 
-        static double[] V(UnitVector v) => new[] { v.X, v.Y, v.Z };
-        static double[] V(Point p) => new[] { p.X, p.Y, p.Z };
-        static double Dot(double[] a, double[] b) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+        internal static double[] V(UnitVector v) => new[] { v.X, v.Y, v.Z };
+        internal static double[] V(Point p) => new[] { p.X, p.Y, p.Z };
+        internal static double Dot(double[] a, double[] b) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
         static double[] Sub(double[] a, double[] b) => new[] { a[0] - b[0], a[1] - b[1], a[2] - b[2] };
 
         static List<PartFeature> Existing(PartComponentDefinition cd) =>
@@ -75,7 +76,7 @@ namespace ShaperAddIn
         }
 
         // Largest planar face, its opposite face and the plate thickness (cm).
-        static (Face Top, Face Bottom, double T) PlateFaces(PartComponentDefinition cd)
+        internal static (Face Top, Face Bottom, double T) PlateFaces(PartComponentDefinition cd)
         {
             var faces = PlanarFaces(cd).OrderByDescending(f => f.Evaluator.Area).ToList();
             if (faces.Count < 2) throw new ShaperException("This part has no pair of large flat faces; it doesn't look like a plate.");
@@ -105,15 +106,14 @@ namespace ShaperAddIn
             return a.Count == b.Count && Covered(a, b) && Covered(b, a);
         }
 
-        static double[] Pt(SketchPoint sp) => new[] { Math.Round(sp.Geometry.X * 10, 6), Math.Round(sp.Geometry.Y * 10, 6) };
+        static double[] Pt(double x, double y) => new[] { Math.Round(x, 6), Math.Round(y, 6) };
+        static double[] Pt(SketchPoint sp) => Pt(sp.Geometry.X * 10, sp.Geometry.Y * 10);
 
-        static List<Coordinate> ArcPts(SketchArc a)
+        // Points along an arc (mm). A sweep that doesn't lead from s to e is taken the other way round.
+        static List<Coordinate> ArcPts(double cx, double cy, double r, double[] s, double[] e, double sweep)
         {
-            var c = a.CenterSketchPoint.Geometry;
-            double cx = c.X * 10, cy = c.Y * 10, r = a.Radius * 10;
-            double[] s = Pt(a.StartSketchPoint), e = Pt(a.EndSketchPoint);
-            double a0 = Math.Atan2(s[1] - cy, s[0] - cx), sweep = a.SweepAngle;
-            foreach (double sw in new[] { a.SweepAngle, -a.SweepAngle })
+            double a0 = Math.Atan2(s[1] - cy, s[0] - cx);
+            foreach (double sw in new[] { sweep, -sweep })
             {
                 double ex = cx + r * Math.Cos(a0 + sw), ey = cy + r * Math.Sin(a0 + sw);
                 if (Math.Sqrt((ex - e[0]) * (ex - e[0]) + (ey - e[1]) * (ey - e[1])) < 1e-3) { sweep = sw; break; }
@@ -136,104 +136,161 @@ namespace ShaperAddIn
         public static Plate ReadPlate(Inventor.Application app, PartDocument doc)
         {
             // Reading adds and deletes a sketch; an aborted transaction leaves no trace or undo step.
+            var suppressed = Existing(doc.ComponentDefinition).Where(f => !f.Suppressed).ToList();
             var tx = app.TransactionManager.StartTransaction((_Document)doc, "Shaper: read plate");
-            try { return Read(app, doc); }
-            finally { try { tx.Abort(); } catch (Exception) { } }
-        }
-
-        static Plate Read(Inventor.Application app, PartDocument doc)
-        {
-            var cd = doc.ComponentDefinition;
-            var suppressed = Existing(cd).Where(f => !f.Suppressed).ToList();
-            foreach (var f in suppressed) f.Suppressed = true;
-            if (suppressed.Count > 0) doc.Update();
-            try
-            {
-                var (top, bottom, thickness) = PlateFaces(cd);
-                var edgePoints = EdgePoints(top, bottom);
-                var F = Pockets.F;
-                var segs = new List<Geometry>();
-                var loops = new List<Polygon>();
-                var arcs = new List<(double X, double Y, double R, Coordinate Mid)>();
-                var skipped = new List<string>();
-                double[][] frame;
-                var sk = cd.Sketches.Add(top);
-                try
-                {
-                    foreach (var face in new[] { top, bottom })
-                        foreach (Edge e in face.Edges)
-                            try { sk.AddByProjectingEntity(e); } catch (Exception) { }
-                    foreach (SketchLine l in sk.SketchLines)
-                    {
-                        double[] a = Pt(l.StartSketchPoint), b = Pt(l.EndSketchPoint);
-                        segs.Add(F.CreateLineString(new[] { new Coordinate(a[0], a[1]), new Coordinate(b[0], b[1]) }));
-                    }
-                    foreach (SketchArc a in sk.SketchArcs)
-                    {
-                        var pts = ArcPts(a);
-                        segs.Add(F.CreateLineString(pts.ToArray()));
-                        var g = a.CenterSketchPoint.Geometry;
-                        arcs.Add((g.X * 10, g.Y * 10, a.Radius * 10, pts[pts.Count / 2]));
-                    }
-                    foreach (SketchCircle c in sk.SketchCircles)
-                    {
-                        var g = c.CenterSketchPoint.Geometry;
-                        loops.Add(Pockets.Disk(g.X * 10, g.Y * 10, c.Radius * 10, 64));
-                        arcs.Add((g.X * 10, g.Y * 10, c.Radius * 10, new Coordinate(g.X * 10 + c.Radius * 10, g.Y * 10)));
-                    }
-                    if (sk.SketchEllipses.Count > 0) skipped.Add($"{sk.SketchEllipses.Count} ellipse(s)");
-                    if (sk.SketchEllipticalArcs.Count > 0) skipped.Add($"{sk.SketchEllipticalArcs.Count} elliptical arc(s)");
-                    if (sk.SketchSplines.Count > 0) skipped.Add($"{sk.SketchSplines.Count} spline(s)");
-                    var tg = app.TransientGeometry;
-                    frame = new[] { (0.0, 0.0), (0.1, 0.0), (0.0, 0.1) }
-                        .Select(p => V(sk.SketchToModelSpace(tg.CreatePoint2d(p.Item1, p.Item2)))).ToArray();
-                }
-                finally { sk.Delete(); }
-
-                if (segs.Count > 0)
-                {
-                    var pg = new Polygonizer();
-                    pg.Add(Pockets.Union(segs));   // the union nodes the linework
-                    foreach (Polygon p in pg.GetPolygons()) loops.Add(F.CreatePolygon(p.Shell));
-                }
-                var uniq = new List<Polygon>();
-                foreach (var p in loops.OrderByDescending(p => p.Area))
-                    if (!uniq.Any(q => Math.Abs(p.Area - q.Area) < 0.5 && p.Centroid.Distance(q.Centroid) < 0.05)) uniq.Add(p);
-                if (uniq.Count == 0) throw new ShaperException("Couldn't read the plate outline.");
-                var outer = uniq[0];
-                var mp = cd.MassProperties;
-                return new Plate
-                {
-                    Path = ((Document)doc).FullFileName, Name = ((Document)doc).DisplayName,
-                    Outer = outer,
-                    Holes = uniq.Skip(1).Where(p => outer.Contains(p.InteriorPoint)).ToList(),
-                    // true arcs/circles of the outer edge, so pockets that follow it get real arcs
-                    OuterArcs = arcs.Where(a => outer.ExteriorRing.Distance(F.CreatePoint(a.Mid)) < 0.05).Select(a => (a.X, a.Y, a.R)).ToList(),
-                    Skipped = skipped.Count > 0 ? string.Join(", ", skipped) : null,
-                    Frame = frame,
-                    Normal = V(((Plane)top.Geometry).Normal), Root = V(((Plane)top.Geometry).RootPoint),
-                    EdgePoints = edgePoints,
-                    ThicknessMm = thickness * 10, FaceAreaMm2 = top.Evaluator.Area * 100,
-                    Density = mp.Volume > 0 ? mp.Mass * 1000 / mp.Volume : 2.70,
-                    MassG = mp.Mass * 1000,
-                    HadPockets = suppressed.Count > 0 || Existing(cd).Count > 0,
-                };
-            }
+            try { return Read(app, doc, suppressed); }
             finally
             {
-                foreach (var f in suppressed) f.Suppressed = false;
-                if (suppressed.Count > 0) doc.Update();
+                try { tx.Abort(); }     // brings the suppressed pockets back too
+                catch (Exception)
+                {
+                    foreach (var f in suppressed) f.Suppressed = false;
+                    if (suppressed.Count > 0) doc.Update();
+                }
             }
         }
 
-        // The layout search and sketch outlines: pure geometry, safe off Inventor's thread.
-        public static PocketPlan Compute(Plate plate, PocketSettings s)
+        static Plate Read(Inventor.Application app, PartDocument doc, List<PartFeature> suppressed)
+        {
+            var cd = doc.ComponentDefinition;
+            foreach (var f in suppressed) f.Suppressed = true;
+            if (suppressed.Count > 0) doc.Update();
+            var (top, bottom, thickness) = PlateFaces(cd);
+            var edgePoints = EdgePoints(top, bottom);
+            var F = Pockets.F;
+            var segs = new List<Geometry>();
+            var loops = new List<Polygon>();
+            var arcs = new List<(double X, double Y, double R, Coordinate Mid)>();
+            var skipped = new List<string>();
+            double[][] frame;
+            var edges = new[] { top, bottom }.SelectMany(f => f.Edges.Cast<Edge>()).ToList();
+            bool plain = edges.All(e => e.GeometryType is CurveTypeEnum.kLineSegmentCurve or CurveTypeEnum.kCircularArcCurve or CurveTypeEnum.kCircleCurve);
+            // The bottom face repeats most of the top's edges, a rounding error away; both would leave slivers that look like holes.
+            // (Projecting takes care of that itself.)
+            var seen = new List<double[]>();
+            bool Again(double x, double y, double size)
+            {
+                if (!plain) return false;
+                if (seen.Any(q => Math.Abs(q[0] - x) < 2e-3 && Math.Abs(q[1] - y) < 2e-3 && Math.Abs(q[2] - size) < 2e-3)) return true;
+                seen.Add(new[] { x, y, size });
+                return false;
+            }
+            void Line(double[] a, double[] b)
+            {
+                if (!Again((a[0] + b[0]) / 2, (a[1] + b[1]) / 2, -Math.Sqrt(Math.Pow(a[0] - b[0], 2) + Math.Pow(a[1] - b[1], 2))))
+                    segs.Add(F.CreateLineString(new[] { new Coordinate(a[0], a[1]), new Coordinate(b[0], b[1]) }));
+            }
+            void Arc(double[] c, double r, double[] a, double[] b, double sweep)
+            {
+                var pts = ArcPts(c[0], c[1], r, a, b, sweep);
+                if (Again((pts[(pts.Count - 1) / 2].X + pts[pts.Count / 2].X) / 2, (pts[(pts.Count - 1) / 2].Y + pts[pts.Count / 2].Y) / 2, r)) return;     // middle, from either end
+                segs.Add(F.CreateLineString(pts.ToArray()));
+                arcs.Add((c[0], c[1], r, pts[pts.Count / 2]));
+            }
+            void Circle(double[] c, double r)
+            {
+                if (Again(c[0], c[1], r)) return;
+                loops.Add(Pockets.Disk(c[0], c[1], r, 64));
+                arcs.Add((c[0], c[1], r, new Coordinate(c[0] + r, c[1])));
+            }
+            var sk = cd.Sketches.Add(top);
+            try
+            {
+                var tg = app.TransientGeometry;
+                frame = new[] { (0.0, 0.0), (0.1, 0.0), (0.0, 0.1) }
+                    .Select(p => V(sk.SketchToModelSpace(tg.CreatePoint2d(p.Item1, p.Item2)))).ToArray();
+                double[] ax = Sub(frame[1], frame[0]), ay = Sub(frame[2], frame[0]);      // 0.1 cm long
+                double[] To(Point p) { var d = Sub(V(p), frame[0]); return Pt(Dot(d, ax) * 100, Dot(d, ay) * 100); }
+                // Projecting an edge into the sketch takes Inventor about 40 ms, so a plate of plain lines, arcs and circles
+                // is read straight from its edges. Ends come from the vertices, which the edges on both sides share exactly.
+                foreach (var e in edges)
+                {
+                    if (!plain) { try { sk.AddByProjectingEntity(e); } catch (Exception) { } continue; }
+                    if (e.GeometryType == CurveTypeEnum.kCircleCurve) { var c = (Inventor.Circle)e.Geometry; Circle(To(c.Center), c.Radius * 10); continue; }
+                    double[] s = To(e.StartVertex.Point), t = To(e.StopVertex.Point);
+                    if (e.GeometryType == CurveTypeEnum.kLineSegmentCurve) { Line(s, t); continue; }
+                    var arc = (Arc3d)e.Geometry;
+                    double[] m = To(arc.Center), on = To(e.PointOnEdge);
+                    double Turn(double[] p) { double w = Math.Atan2(p[1] - m[1], p[0] - m[0]) - Math.Atan2(s[1] - m[1], s[0] - m[0]); return w < 0 ? w + 2 * Math.PI : w; }
+                    Arc(m, arc.Radius * 10, s, t, Turn(on) < Turn(t) ? Turn(t) : Turn(t) - 2 * Math.PI);     // the way round that passes `on`
+                }
+                foreach (SketchLine l in sk.SketchLines) Line(Pt(l.StartSketchPoint), Pt(l.EndSketchPoint));
+                foreach (SketchArc a in sk.SketchArcs) Arc(Pt(a.CenterSketchPoint), a.Radius * 10, Pt(a.StartSketchPoint), Pt(a.EndSketchPoint), a.SweepAngle);
+                foreach (SketchCircle c in sk.SketchCircles) Circle(Pt(c.CenterSketchPoint), c.Radius * 10);
+                if (sk.SketchEllipses.Count > 0) skipped.Add($"{sk.SketchEllipses.Count} ellipse(s)");
+                if (sk.SketchEllipticalArcs.Count > 0) skipped.Add($"{sk.SketchEllipticalArcs.Count} elliptical arc(s)");
+                if (sk.SketchSplines.Count > 0) skipped.Add($"{sk.SketchSplines.Count} spline(s)");
+            }
+            finally { sk.Delete(); }
+
+            if (segs.Count > 0)
+            {
+                var pg = new Polygonizer();
+                pg.Add(Pockets.Union(segs));   // the union nodes the linework
+                foreach (Polygon p in pg.GetPolygons()) loops.Add(F.CreatePolygon(p.Shell));
+            }
+            var uniq = new List<Polygon>();
+            foreach (var p in loops.Where(p => p.Area > 0.05).OrderByDescending(p => p.Area))     // smaller is a sliver between two nearly equal arcs
+                if (!uniq.Any(q => Math.Abs(p.Area - q.Area) < 0.5 && p.Centroid.Distance(q.Centroid) < 0.05)) uniq.Add(p);
+            if (uniq.Count == 0) throw new ShaperException("Couldn't read the plate outline.");
+            var outer = uniq[0];
+            var mp = cd.MassProperties;
+            return new Plate
+            {
+                Path = ((Document)doc).FullFileName, Name = ((Document)doc).DisplayName,
+                Outer = outer,
+                Holes = uniq.Skip(1).Where(p => outer.Contains(p.InteriorPoint)).ToList(),
+                // true arcs/circles of the outer edge, so pockets that follow it get real arcs
+                OuterArcs = arcs.Where(a => outer.ExteriorRing.Distance(F.CreatePoint(a.Mid)) < 0.05).Select(a => (a.X, a.Y, a.R)).ToList(),
+                Skipped = skipped.Count > 0 ? string.Join(", ", skipped) : null,
+                Frame = frame,
+                Normal = V(((Plane)top.Geometry).Normal), Root = V(((Plane)top.Geometry).RootPoint),
+                EdgePoints = edgePoints,
+                ThicknessMm = thickness * 10, FaceAreaMm2 = top.Evaluator.Area * 100,
+                Density = mp.Volume > 0 ? mp.Mass * 1000 / mp.Volume : 2.70,
+                MassG = mp.Mass * 1000,
+                HadPockets = suppressed.Count > 0 || Existing(cd).Count > 0,
+            };
+        }
+
+        // The layout search and sketch outlines: pure geometry, safe off Inventor's thread. Best first;
+        // "uniform" has one answer, "spokes" a few to choose from. `match`: a second plate to share the ribs.
+        public static List<PocketPlan> Compute(Plate plate, PocketSettings s, Plate match = null)
         {
             var sw = Stopwatch.StartNew();
-            var layout = Pockets.MakeLayout(plate.Outer, plate.Holes, s, plate.OuterArcs);
-            var circles = layout.ArcCircles.ToList();
-            var drawings = layout.Pockets.AsParallel().AsOrdered().Select(p => Pockets.PocketDrawing(p, circles, s.CornerRadius)).ToList();
-            return new PocketPlan { Plate = plate, S = s, Layout = layout, Drawings = drawings, Seconds = sw.Elapsed.TotalSeconds };
+            var plates = match == null ? new[] { plate } : new[] { plate, match };
+            var options = s.Uniform ? new List<Layout[]> { new[] { Pockets.MakeLayout(plate.Outer, plate.Holes, s, plate.OuterArcs) } }
+                : Ribs.Layouts(s, plates.Select(p => (p.Outer, p.Holes, p.OuterArcs)).ToArray());
+            return options.Select(o =>
+            {
+                var plans = o.Select((layout, i) =>
+                {
+                    var circles = layout.ArcCircles.ToList();
+                    var drawings = layout.Pockets.AsParallel().AsOrdered().Select(p => Pockets.PocketDrawing(p, circles, s.CornerRadius)).ToList();
+                    return new PocketPlan { Plate = plates[i], S = s, Layout = layout, Drawings = drawings, Seconds = sw.Elapsed.TotalSeconds };
+                }).ToList();
+                if (plans.Count > 1) plans[0].Match = plans[1];
+                return plans[0];
+            }).ToList();
+        }
+
+        // Preview picture; a matched pair is stacked, first plate on top.
+        public static System.Drawing.Bitmap Picture(PocketPlan plan, string note = "")
+        {
+            static System.Drawing.Bitmap One(PocketPlan p, string note) => Pockets.Render(p.Plate.Outer, p.Plate.Holes, p.Layout,
+                $"{p.Plate.Name}: {p.Layout.Pockets.Count} pockets, ~{p.RemovedG:0.0} g removed{note}");
+            var a = One(plan, note);
+            if (plan.Match == null) return a;
+            using (a)
+            using (var b = One(plan.Match, ""))
+            {
+                var both = new System.Drawing.Bitmap(Math.Max(a.Width, b.Width), a.Height + b.Height);
+                using var g = System.Drawing.Graphics.FromImage(both);
+                g.Clear(System.Drawing.Color.White);
+                g.DrawImage(a, 0, 0, a.Width, a.Height);
+                g.DrawImage(b, 0, a.Height, b.Width, b.Height);
+                return both;
+            }
         }
 
         static Face MatchFace(PartComponentDefinition cd, double[] normal, double[] root)

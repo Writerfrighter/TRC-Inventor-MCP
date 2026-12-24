@@ -117,6 +117,13 @@ namespace ShaperAddIn
                     g.FillPolygon(accent, new[] { new PointF(6, 23), new PointF(14, 9), new PointF(22, 23) });
                     g.FillPolygon(accent, new[] { new PointF(17, 9), new PointF(26, 9), new PointF(21.5f, 18) });
                     break;
+                case "cam":      // router bit over a plate
+                    g.FillRectangle(steel, 2, 22, 28, 7);
+                    g.DrawRectangle(pen, 2, 22, 28, 7);
+                    g.FillRectangle(accent, 13, 9, 6, 16);
+                    g.FillRectangle(steel, 10, 3, 12, 6);
+                    g.DrawRectangle(pen, 10, 3, 12, 6);
+                    break;
                 default:  // panel
                     g.FillRectangle(steel, 3, 3, 26, 26);
                     g.DrawRectangle(pen, 3, 3, 26, 26);

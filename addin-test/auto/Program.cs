@@ -438,6 +438,11 @@ static class Program
             {
                 var t0 = System.Diagnostics.Stopwatch.StartNew();
                 var made = cards.StackLines(s);
+                if (args.Contains("standoffs"))   // AutoTest <plate> <gap> commit standoffs
+                {
+                    Cards.UseStandoffs(made);
+                    if (made.Any(l => l.Title.StartsWith("Tapped standoff"))) made.RemoveAll(l => l.Kind == "spacer");
+                }
                 if (t0.Elapsed.TotalSeconds > 0.5)
                     Console.WriteLine($"slow stack ({t0.Elapsed.TotalSeconds:0.0} s): {s.Holes.Count} holes of {s.Holes.Max(h => h.R) * 20:0.##} mm, {s.Plates().Count} plates, span {(s.Holes.Max(h => h.THigh) - s.Holes.Min(h => h.TLow)) * 10:0} mm: "
                         + string.Join("; ", made.Select(l => l.Kind + (l.Error != null ? " ERROR" : ""))));
@@ -528,7 +533,7 @@ static class Program
             if (args.Length > 2 && args[2] == "commit")
             {
                 int n0 = def.Occurrences.Count, ok = 0, fails = 0;
-                if (args.Length > 3) lines = lines.Where(x => x.l.Kind == args[3]).Take(2).ToList();   // e.g. only "bolt"
+                if (args.Length > 3 && args[3] != "standoffs") lines = lines.Where(x => x.l.Kind == args[3]).Take(2).ToList();   // e.g. only "bolt"
                 sw.Restart();
                 core.OneUndo("Shaper: auto-assemble", () =>
                 {

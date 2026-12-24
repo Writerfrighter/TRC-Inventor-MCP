@@ -22,10 +22,12 @@
 
   <ItemGroup>
     <PackageReference Include="NetTopologySuite" Version="2.5.0" />
+    <PackageReference Include="Clipper2" Version="2.0.0" />
   </ItemGroup>
 
   <ItemGroup>
     <None Include="Shaper.addin" CopyToOutputDirectory="PreserveNewest" />
+    <EmbeddedResource Include="cam\*.xml" LogicalName="cam.%(Filename)%(Extension)" />
   </ItemGroup>
 
 </Project>

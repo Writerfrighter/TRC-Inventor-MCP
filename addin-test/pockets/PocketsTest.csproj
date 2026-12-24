@@ -8,7 +8,8 @@
     <Nullable>disable</Nullable>
   </PropertyGroup>
   <ItemGroup>
-    <Compile Include="..\..\addin\Pockets.cs" />
+    <Compile Include="..\..\addin\Pockets.cs;..\..\addin\Ribs.cs" />
     <PackageReference Include="NetTopologySuite" Version="2.5.0" />
+    <PackageReference Include="Clipper2" Version="2.0.0" />
   </ItemGroup>
 </Project>

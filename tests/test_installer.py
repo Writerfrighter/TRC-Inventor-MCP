@@ -95,9 +95,10 @@ def test_read_only_tools_are_allowed_and_nothing_else(profile):
     p = json.loads(settings(profile).read_text())["permissions"]
     # spelled out on purpose: a tool newly marked read_only must be looked at before it skips the prompt
     assert p["allow"] == ["Bash(ls)"] + ["mcp__inventor__" + t for t in (
-        "capture_view", "check_interference", "describe_sketch", "find_geometry", "get_assembly_tree",
+        "capture_view", "check_hardware", "check_interference", "describe_sketch", "find_geometry", "get_assembly_tree",
         "get_bill_of_materials", "get_document_info", "get_iproperties", "get_physical_properties", "get_selection",
-        "inventor_status", "job_result", "list_constraints", "list_documents", "list_features", "list_parameters", "measure")]
+        "inventor_status", "job_result", "list_constraints", "list_documents", "list_features", "list_parameters", "measure",
+        "search_parts", "size_drive")]
     installer.main(["uninstall", "--yes"])
     assert json.loads(settings(profile).read_text()) == {"model": "x", "permissions": {"allow": ["Bash(ls)"], "deny": ["Read(x)"]}}
 

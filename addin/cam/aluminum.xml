@@ -1,0 +1,446 @@
+<?xml version="1.0" encoding="UTF-8" standalone="no" ?>
+<document xmlns="http://www.autodesk.com/namespace/iron/document" version="1.0">
+
+  <version build="21672" major="13" micro="0" minor="0" storedby="Inventor CAM Ultimate 13.0.0.21672"/>
+
+  <objectschema minswversion="0" version="54"/>
+
+  <parameter name="default-container" value="2"/>
+
+  <tool-table xmlns="http://www.hsmworks.com/xml/2004/cnc/tool-library" version="14">
+    <tool guid="{dbe6adc2-6cbf-4d95-8fb2-a38a7f813d32}" id="1" type="flat end mill" unit="inches" version="1.5">
+      <description>1/8" Flat Endmill</description>
+      <nc break-control="0" diameter-offset="1" length-offset="1" live-tool="1" manual-tool-change="0" number="1" turret="0"/>
+      <coolant mode="flood"/>
+      <material name="unspecified"/>
+      <body body-length="0.6" coolant-support="no" diameter="0.125" flute-length="0.5" number-of-flutes="3" overall-length="1.5" shaft-diameter="0.125" shoulder-length="0.5" thread-pitch="0" thread-profile-angle="60"/>
+      <holder comment="Maritool CAT40-ER32-2.35" description="Maritool CAT40-ER32-2.35" product-id="CAT40-ER32-2.35" vendor="Maritool">
+        <section diameter="1.5" length="0"/>
+        <section diameter="1.97" length="0.148"/>
+        <section diameter="1.97" length="0.836"/>
+        <section diameter="1.57" length="0"/>
+        <section diameter="1.57" length="0.176"/>
+        <section diameter="1.75" length="0.09"/>
+        <section diameter="1.75" length="0.425"/>
+        <section diameter="1.85" length="0.05"/>
+        <section diameter="2.442" length="0"/>
+        <section diameter="2.502" length="0.03"/>
+        <section diameter="2.502" length="0.145"/>
+        <section diameter="2.215" length="0.079"/>
+        <section diameter="2.215" length="0.118"/>
+        <section diameter="2.502" length="0.079"/>
+        <section diameter="2.502" length="0.143"/>
+        <section diameter="2.442" length="0.03"/>
+        <section diameter="1.75" length="0"/>
+        <section diameter="1.75" length="0.125"/>
+      </holder>
+      <motion clockwise="yes" cutting-feedrate="30" entry-feedrate="30" exit-feedrate="30" feed-mode="per-minute" plunge-feedrate="30" ramp-feedrate="30" ramp-spindle-rpm="10000" retract-feedrate="50" spindle-rpm="10000"/>
+      <presets>
+        <preset description="" id="{7e07e6b4-4bfc-94df-c795-1aa6dee00e00}" name="Default Preset">
+          <parameter key="tool_coolant" value="flood"/>
+          <parameter key="tool_spindleSpeed" value="10000"/>
+          <parameter key="tool_rampSpindleSpeed" value="10000"/>
+          <parameter key="tool_feedCutting" value="762"/>
+          <parameter key="tool_feedEntry" value="762"/>
+          <parameter key="tool_feedExit" value="762"/>
+          <parameter key="tool_feedPlunge" value="762"/>
+          <parameter key="tool_feedRamp" value="762"/>
+        </preset>
+      </presets>
+    </tool>
+    <tool guid="{ec5267f8-c5a9-4f1a-93f9-2f782ef6fdc9}" id="2" type="flat end mill" unit="inches" version="1.5">
+      <description>1/8" 2-Flute Carbide Flat End Mill</description>
+      <manufacturer>HQMaster</manufacturer>
+      <nc break-control="0" diameter-offset="1" length-offset="1" live-tool="1" manual-tool-change="0" number="1" turret="0"/>
+      <coolant mode="disabled"/>
+      <material name="carbide"/>
+      <body body-length="0.75" coolant-support="no" diameter="0.125" flute-length="0.669291" number-of-flutes="2" overall-length="1.51575" shaft-diameter="0.125" shoulder-length="0.669291" thread-pitch="0" thread-profile-angle="60"/>
+      <holder description="TTS ER Collet Holder: ER20" guid="{971c2cd0-5813-4115-a875-204816c2289e}" library-name="TormachToolsAluminum" product-id="31829" vendor="Tormach">
+        <section diameter="0.986" length="0"/>
+        <section diameter="0.986" length="1.0625"/>
+        <section diameter="1.5" length="0"/>
+        <section diameter="1.5" length="0.315"/>
+        <section diameter="1.2" length="0"/>
+        <section diameter="1.2" length="0.102"/>
+        <section diameter="1.5" length="0"/>
+        <section diameter="1.5" length="0.21"/>
+        <section diameter="0.75" length="0"/>
+        <section diameter="0.75" length="1.2"/>
+        <section diameter="0.5" length="0.25"/>
+      </holder>
+      <motion clockwise="yes" cutting-feedrate="24" entry-feedrate="24" exit-feedrate="24" feed-mode="per-minute" plunge-feedrate="8" ramp-feedrate="8" ramp-spindle-rpm="20000" retract-feedrate="0" spindle-rpm="20000"/>
+      <presets>
+        <preset description="" id="{3987c2bc-4fef-3432-0a1e-25842c5cc861}" name="Default Preset">
+          <parameter key="tool_coolant" value="disabled"/>
+          <parameter key="tool_spindleSpeed" value="20000"/>
+          <parameter key="tool_rampSpindleSpeed" value="20000"/>
+          <parameter key="tool_feedCutting" value="609.59999999999991"/>
+          <parameter key="tool_feedEntry" value="609.59999999999991"/>
+          <parameter key="tool_feedExit" value="609.59999999999991"/>
+          <parameter key="tool_feedPlunge" value="203.19999999999993"/>
+          <parameter key="tool_feedRamp" value="203.19999999999993"/>
+        </preset>
+      </presets>
+    </tool>
+  </tool-table>
+
+  <CadRefs keycontext=""></CadRefs>
+
+  <docObjects>
+    <object comment="" configuration="Default" displayName="Setups" expanded="true" hasNonDefaultTool="false" hideWarnings="false" id="1" notes="" optional="false" protected="false" strategy="setups" toolId="0" version="54" visible="true">
+      <Parameters/>
+    </object>
+    <object comment="" configuration="Default" displayName="Setup1" expanded="true" hasNonDefaultTool="false" hideWarnings="false" id="2" notes="" optional="false" parent="1" protected="false" strategy="setup" toolId="0" version="54">
+      <Parameters>
+        <Parameter expression="'milling'" name="job_type" value="milling"/>
+        <Parameter expression="90" hexValue="0x4056800000000000" name="machineMaxTilt" value="90"/>
+        <Parameter expression="180" hexValue="0x4066800000000000" name="machineMaxTiltValidation" value="180"/>
+        <Parameter expression="(job_type!='turning') ? ('modelOrientation'): ('axesXZ')" name="wcs_orientation_mode" value="modelOrientation"/>
+        <Parameter expression="(job_type == 'additive') ? ('modelOrigin') : 'stockPoint'" name="wcs_origin_mode" value="stockPoint"/>
+        <Parameter expression="'top 1'" name="wcs_origin_boxPoint" value="top 1"/>
+        <Parameter expression="'default'" name="job_workingModel" value="default"/>
+        <Parameter name="job_model"/>
+        <Parameter expression="false" name="job_useFixture" value="false"/>
+        <Parameter expression="'fixedbox'" name="job_stockMode" value="fixedbox"/>
+        <Parameter expression="false" name="job_groundStockModelOrigin" value="false"/>
+        <Parameter expression="Math.ceilto(surfaceXHigh - surfaceXLow; job_stockFixedRoundingValue)" hexValue="0x406fc00000000000" name="job_stockFixedX" value="254"/>
+        <Parameter expression="job_groundStockModelOrigin ? 'model' : 'center'" name="job_stockFixedXMode" value="center"/>
+        <Parameter expression="Math.ceilto(surfaceYHigh - surfaceYLow; job_stockFixedRoundingValue)" hexValue="0x405c933333333333" name="job_stockFixedY" value="114.3"/>
+        <Parameter expression="job_groundStockModelOrigin ? 'model' : 'center'" name="job_stockFixedYMode" value="center"/>
+        <Parameter expression=".125in" hexValue="0x4009666666666666" name="job_stockFixedZ" value="3.1749999999999998"/>
+        <Parameter expression="job_groundStockModelOrigin ? 'model' : 'center'" name="job_stockFixedZMode" value="center"/>
+        <Parameter expression="((job_stockMode == 'default') || (job_stockMode == 'relativecylinder') || (job_stockMode == 'relativetube')) ? 0.0mm : 0.5in" hexValue="0x4029666666666666" name="job_stockFixedRoundingValue" value="12.699999999999999"/>
+        <Parameter expression="'fixturePoint'" name="job_positionReference_origin_mode" value="fixturePoint"/>
+        <Parameter expression="'bottom center'" name="job_positionReference_origin_boxPoint" value="bottom center"/>
+        <Parameter name="job_positionAttach"/>
+        <Parameter expression="0in" hexValue="0x0000000000000000" name="job_positionXOffset" value="0"/>
+        <Parameter expression="0in" hexValue="0x0000000000000000" name="job_positionYOffset" value="0"/>
+        <Parameter expression="0in" hexValue="0x0000000000000000" name="job_positionZOffset" value="0"/>
+        <Parameter expression="'UNO'" name="job_programName" value="UNO"/>
+        <Parameter expression="''" name="job_programComment" value=""/>
+        <Parameter expression="0" name="job_workOffset" value="0"/>
+        <Parameter expression="job_workOffset" name="job_probeWorkOffset" value="0"/>
+        <Parameter expression="false" name="job_multipleWorkOffsets" value="false"/>
+        <Parameter name="associatedView"/>
+      </Parameters>
+    </object>
+    <object comment="" configuration="Default" displayName="Drill1" expanded="false" hasNonDefaultTool="true" hideWarnings="false" id="3" notes="" optional="false" parent="2" protected="false" strategy="drill" toolId="1" valid="false" version="54" visible="false">
+      <Parameters>
+        <Parameter expression="'flat end mill'" name="tool_type" value="flat end mill"/>
+        <Parameter expression="'inches'" name="tool_unit" value="inches"/>
+        <Parameter expression="1" name="tool_number" value="1"/>
+        <Parameter expression="tool_number" name="tool_diameterOffset" value="1"/>
+        <Parameter expression="tool_number" name="tool_lengthOffset" value="1"/>
+        <Parameter expression="tool_number" name="tool_compensationOffset" value="1"/>
+        <Parameter expression="0" name="tool_turret" value="0"/>
+        <Parameter expression="false" name="tool_manualToolChange" value="false"/>
+        <Parameter expression="false" name="tool_breakControl" value="false"/>
+        <Parameter expression="true" name="tool_live" value="true"/>
+        <Parameter expression="'disabled'" name="tool_coolant" value="disabled"/>
+        <Parameter expression="'unspecified'" name="tool_material" value="unspecified"/>
+        <Parameter expression="'1/8&quot; Flat Endmill'" name="tool_description" value="1/8&quot; Flat Endmill"/>
+        <Parameter expression="''" name="tool_comment" value=""/>
+        <Parameter expression="''" name="tool_vendor" value=""/>
+        <Parameter expression="''" name="tool_productId" value=""/>
+        <Parameter expression="0.125in" hexValue="0x4009666666666666" name="tool_diameter" value="3.1749999999999998"/>
+        <Parameter expression="0.5in" hexValue="0x4029666666666666" name="tool_fluteLength" value="12.699999999999999"/>
+        <Parameter expression="tool_fluteLength" hexValue="0x4029666666666666" name="tool_shoulderLength" value="12.699999999999999"/>
+        <Parameter expression="0.6in" hexValue="0x402e7ae147ae147a" name="tool_bodyLength" value="15.239999999999998"/>
+        <Parameter expression="1.5in" hexValue="0x40430ccccccccccc" name="tool_overallLength" value="38.099999999999994"/>
+        <Parameter expression="tool_diameter" hexValue="0x4009666666666666" name="tool_shaftDiameter" value="3.1749999999999998"/>
+        <Parameter expression="3" name="tool_numberOfFlutes" value="3"/>
+        <Parameter expression="false" name="holder_attached" value="false"/>
+        <Parameter expression="'Maritool CAT40-ER32-2.35'" name="holder_description" value="Maritool CAT40-ER32-2.35"/>
+        <Parameter expression="'Maritool CAT40-ER32-2.35'" name="holder_comment" value="Maritool CAT40-ER32-2.35"/>
+        <Parameter expression="'Maritool'" name="holder_vendor" value="Maritool"/>
+        <Parameter expression="'CAT40-ER32-2.35'" name="holder_productId" value="CAT40-ER32-2.35"/>
+        <Parameter expression="''" name="holder_productLink" value=""/>
+        <Parameter expression="''" name="holder_libraryName" value=""/>
+        <Parameter expression="''" name="tool_productLink" value=""/>
+        <Parameter expression="10000." hexValue="0x40c3880000000000" name="tool_spindleSpeed" value="10000"/>
+        <Parameter expression="tool_diameter * Math.PI * tool_spindleSpeed" hexValue="0x40f85a191169fee1" name="tool_surfaceSpeed" value="99745.566751475926"/>
+        <Parameter expression="30.in/min" hexValue="0x4087d00000000000" name="tool_feedPlunge" value="762"/>
+        <Parameter expression="tool_spindleSpeed > 0 ? tool_feedPlunge/tool_spindleSpeed : 0.0" hexValue="0x3fb381d7dbf487fd" name="tool_feedPerRevolution" value="0.076200000000000004"/>
+        <Parameter expression="tool_feedPlunge" hexValue="0x4087d00000000000" name="tool_feedRetract" value="762"/>
+        <Parameter expression="true" name="tool_clockwise" value="true"/>
+        <Parameter expression="'none'" name="featureOperationId" value="none"/>
+        <Parameter expression="'diameter'" name="holeMode" value="diameter"/>
+        <Parameter expression="false" name="checkForOcclusions" value="false"/>
+        <Parameter expression="0.12 in" hexValue="0x4008624dd2f1a9fc" name="holeDiameterMinimum" value="3.048"/>
+        <Parameter expression="0.2 in" hexValue="0x401451eb851eb852" name="holeDiameterMaximum" value="5.0800000000000001"/>
+        <Parameter name="containmentBoundary"/>
+        <Parameter expression="false" name="orderHolesByDepth" value="false"/>
+        <Parameter expression="'optimize-order'" name="holeToolpathOrder" value="optimize-order"/>
+        <Parameter expression="false" name="reverseOrder" value="false"/>
+        <Parameter expression="false" name="useMultiAxisDrilling" value="false"/>
+        <Parameter expression="tool_diameter * 1e-5" hexValue="0x3f00a569b17481b2" name="compareTolerance" value="3.1749999999999999e-05"/>
+        <Parameter expression="false" name="overrideToolView" value="false"/>
+        <Parameter expression="'from retract height'" name="clearanceHeight_mode" value="from retract height"/>
+        <Parameter expression="0.4in" hexValue="0x402451eb851eb852" name="clearanceHeight_offset" value="10.16"/>
+        <Parameter expression="'from stock top'" name="retractHeight_mode" value="from stock top"/>
+        <Parameter expression="0.25 in" hexValue="0x4019666666666666" name="retractHeight_offset" value="6.3499999999999996"/>
+        <Parameter expression="'from top'" name="feedHeight_mode" value="from top"/>
+        <Parameter expression="0.2in" hexValue="0x401451eb851eb852" name="feedHeight_offset" value="5.0800000000000001"/>
+        <Parameter expression="'from stock top'" name="topHeight_mode" value="from stock top"/>
+        <Parameter expression="(+1/32) * 1in" hexValue="0x3fe9666666666666" name="topHeight_offset" value="0.79374999999999996"/>
+        <Parameter expression="'from stock bottom'" name="bottomHeight_mode" value="from stock bottom"/>
+        <Parameter expression="0in" hexValue="0x0000000000000000" name="bottomHeight_offset" value="0"/>
+        <Parameter expression="false" name="drillTipThroughBottom" value="false"/>
+        <Parameter expression="'chip-breaking'" name="cycleType" value="chip-breaking"/>
+        <Parameter expression="tool_diameter * 0.25" hexValue="0x3fe9666666666666" name="peckingDepth" value="0.79374999999999996"/>
+        <Parameter expression="0in" hexValue="0x0000000000000000" name="peckingDepthReduction" value="0"/>
+        <Parameter expression="peckingDepth" hexValue="0x3fe9666666666666" name="minimumPeckingDepth" value="0.79374999999999996"/>
+        <Parameter expression="0.125 in" hexValue="0x4009666666666666" name="accumulatedPeckingDepth" value="3.1749999999999998"/>
+        <Parameter expression="Math.max(tool_diameter * 0.02; 0.004in)" hexValue="0x3fba027525460aa6" name="chipBreakDistance" value="0.1016"/>
+        <Parameter expression="false" name="dwellBeforeRetract" value="false"/>
+        <Parameter expression="0s" hexValue="0x0000000000000000" name="dwellingPeriod" value="0"/>
+        <Parameter expression="false" name="use_tool_stepdown" value="false"/>
+        <Parameter expression="false" name="use_tool_stepover" value="false"/>
+        <Parameter name="associatedView"/>
+      </Parameters>
+    </object>
+    <object comment="" configuration="Default" displayName="holes" expanded="false" hasNonDefaultTool="true" hideWarnings="false" id="4" notes="" optional="false" parent="2" protected="false" strategy="contour2d" toolId="2" valid="false" version="54" visible="false">
+      <Parameters>
+        <Parameter expression="'flat end mill'" name="tool_type" value="flat end mill"/>
+        <Parameter expression="'inches'" name="tool_unit" value="inches"/>
+        <Parameter expression="1" name="tool_number" value="1"/>
+        <Parameter expression="tool_number" name="tool_diameterOffset" value="1"/>
+        <Parameter expression="tool_number" name="tool_lengthOffset" value="1"/>
+        <Parameter expression="tool_number" name="tool_compensationOffset" value="1"/>
+        <Parameter expression="0" name="tool_turret" value="0"/>
+        <Parameter expression="false" name="tool_manualToolChange" value="false"/>
+        <Parameter expression="false" name="tool_breakControl" value="false"/>
+        <Parameter expression="true" name="tool_live" value="true"/>
+        <Parameter expression="'disabled'" name="tool_coolant" value="disabled"/>
+        <Parameter expression="'carbide'" name="tool_material" value="carbide"/>
+        <Parameter expression="'1/8&quot; 2-Flute Carbide Flat End Mill'" name="tool_description" value="1/8&quot; 2-Flute Carbide Flat End Mill"/>
+        <Parameter expression="''" name="tool_comment" value=""/>
+        <Parameter expression="'HQMaster'" name="tool_vendor" value="HQMaster"/>
+        <Parameter expression="''" name="tool_productId" value=""/>
+        <Parameter expression="0.125in" hexValue="0x4009666666666666" name="tool_diameter" value="3.1749999999999998"/>
+        <Parameter expression="0.669291in" hexValue="0x4030ffff6fb74800" name="tool_fluteLength" value="16.999991399999999"/>
+        <Parameter expression="tool_fluteLength" hexValue="0x4030ffff6fb74800" name="tool_shoulderLength" value="16.999991399999999"/>
+        <Parameter expression="0.75in" hexValue="0x40330ccccccccccc" name="tool_bodyLength" value="19.049999999999997"/>
+        <Parameter expression="1.51575in" hexValue="0x40434001a36e2eb1" name="tool_overallLength" value="38.500049999999995"/>
+        <Parameter expression="tool_diameter" hexValue="0x4009666666666666" name="tool_shaftDiameter" value="3.1749999999999998"/>
+        <Parameter expression="2" name="tool_numberOfFlutes" value="2"/>
+        <Parameter expression="true" name="holder_attached" value="true"/>
+        <Parameter expression="'TTS ER Collet Holder: ER20'" name="holder_description" value="TTS ER Collet Holder: ER20"/>
+        <Parameter expression="''" name="holder_comment" value=""/>
+        <Parameter expression="'Tormach'" name="holder_vendor" value="Tormach"/>
+        <Parameter expression="'31829'" name="holder_productId" value="31829"/>
+        <Parameter expression="''" name="holder_productLink" value=""/>
+        <Parameter expression="'TormachToolsAluminum'" name="holder_libraryName" value="TormachToolsAluminum"/>
+        <Parameter expression="''" name="tool_productLink" value=""/>
+        <Parameter expression="20000." hexValue="0x40d3880000000000" name="tool_spindleSpeed" value="20000"/>
+        <Parameter expression="tool_diameter * Math.PI * tool_spindleSpeed" hexValue="0x41085a191169fee1" name="tool_surfaceSpeed" value="199491.13350295185"/>
+        <Parameter expression="24000 pm" hexValue="0x40d7700000000000" name="tool_rampSpindleSpeed" value="24000"/>
+        <Parameter expression="50 in/min" hexValue="0x4093d80000000000" name="tool_feedCutting" value="1270"/>
+        <Parameter expression="tool_spindleSpeed > 0 ? tool_feedCutting/(tool_spindleSpeed * tool_numberOfFlutes) : 0.0" hexValue="0x3fa04189374bc6a8" name="tool_feedPerTooth" value="0.03175"/>
+        <Parameter expression="tool_type == 'probe' || tool_isJet || tool_isDepositing ? 40inpm:tool_feedCutting" hexValue="0x4093d80000000000" name="tool_feedEntry" value="1270"/>
+        <Parameter expression="tool_isDepositing ? 40inpm : tool_feedCutting" hexValue="0x4093d80000000000" name="tool_feedExit" value="1270"/>
+        <Parameter expression="tool_feedPlunge" hexValue="0x407a755555555555" name="tool_feedRamp" value="423.33333333333331"/>
+        <Parameter expression="(tool_type=='drill' || tool_type=='reamer' || tool_isDepositing)?(40inpm):(tool_feedCutting/3)" hexValue="0x407a755555555555" name="tool_feedPlunge" value="423.33333333333331"/>
+        <Parameter expression="tool_spindleSpeed > 0 ? tool_feedPlunge/tool_spindleSpeed : 0.0" hexValue="0x3f95acb6f46508e0" name="tool_feedPerRevolution" value="0.021166666666666667"/>
+        <Parameter expression="true" name="tool_clockwise" value="true"/>
+        <Parameter expression="'none'" name="featureOperationId" value="none"/>
+        <Parameter expression="'selection-contours'" name="contourMode" value="selection-contours"/>
+        <Parameter name="contours"/>
+        <Parameter expression="0in" hexValue="0x0000000000000000" name="tangentialExtensionDistance" value="0"/>
+        <Parameter expression="false" name="doSeparateTangentialEndExtension" value="false"/>
+        <Parameter expression="false" name="useStockContours" value="false"/>
+        <Parameter expression="false" name="group_tabs" value="false"/>
+        <Parameter expression="false" name="useRestMachining" value="false"/>
+        <Parameter expression="false" name="doWrap" value="false"/>
+        <Parameter expression="false" name="overrideToolView" value="false"/>
+        <Parameter expression="'from retract height'" name="clearanceHeight_mode" value="from retract height"/>
+        <Parameter expression="0.214 in" hexValue="0x4015be0ded288ce7" name="clearanceHeight_offset" value="5.4356"/>
+        <Parameter expression="'from stock top'" name="retractHeight_mode" value="from stock top"/>
+        <Parameter expression="0.125 in" hexValue="0x4009666666666666" name="retractHeight_offset" value="3.1749999999999998"/>
+        <Parameter expression="'from stock top'" name="feedHeight_mode" value="from stock top"/>
+        <Parameter expression="0.12 in" hexValue="0x4008624dd2f1a9fc" name="feedHeight_offset" value="3.048"/>
+        <Parameter expression="'from stock top'" name="topHeight_mode" value="from stock top"/>
+        <Parameter expression="1/64 inch" hexValue="0x3f90000000000000" name="topHeight_offset" value="0.015625"/>
+        <Parameter expression="'from stock bottom'" name="bottomHeight_mode" value="from stock bottom"/>
+        <Parameter expression="-0.03125 in" hexValue="0xbfe9666666666666" name="bottomHeight_offset" value="-0.79374999999999996"/>
+        <Parameter expression="0.0004in" hexValue="0x3f84cec41dd1a21f" name="tolerance" value="0.010160000000000001"/>
+        <Parameter expression="tolerance * 0.5" hexValue="0x3f74cec41dd1a21f" name="contourTolerance" value="0.0050800000000000003"/>
+        <Parameter expression="tolerance" hexValue="0x3f84cec41dd1a21f" name="calculationTolerance" value="0.010160000000000001"/>
+        <Parameter expression="0.01*calculationTolerance" hexValue="0x3f1aa242b58735ea" name="thinningTolerance" value="0.0001016"/>
+        <Parameter expression="0.0004in" hexValue="0x3f84cec41dd1a21f" name="chainingTolerance" value="0.010160000000000001"/>
+        <Parameter expression="'left'" name="compensation" value="left"/>
+        <Parameter expression="'computer'" name="compensationType" value="computer"/>
+        <Parameter expression="0.0" hexValue="0x0000000000000000" name="minimumCuttingRadius" value="0"/>
+        <Parameter expression="0in" hexValue="0x0000000000000000" name="finishingSmoothingDeviation" value="0"/>
+        <Parameter expression="false" name="doMultipleFinishingPasses" value="false"/>
+        <Parameter expression="tool_feedCutting" hexValue="0x4093d80000000000" name="finishFeedrate" value="1270"/>
+        <Parameter expression="false" name="nullPass" value="false"/>
+        <Parameter expression="0in" hexValue="0x0000000000000000" name="finishingOverlap" value="0"/>
+        <Parameter expression="0in" hexValue="0x0000000000000000" name="leadEndDistance" value="0"/>
+        <Parameter expression="'roll'" name="cornerMode" value="roll"/>
+        <Parameter expression="0" hexValue="0x0000000000000000" name="fragmentExtensionDistance" value="0"/>
+        <Parameter expression="0" hexValue="0x0000000000000000" name="tangentialFragmentExtensionDistance" value="0"/>
+        <Parameter expression="false" name="preserveOrder" value="false"/>
+        <Parameter expression="false" name="bothWays" value="false"/>
+        <Parameter expression="false" name="doRoughingPasses" value="false"/>
+        <Parameter expression="true" name="doMultipleDepths" value="true"/>
+        <Parameter expression="0.05 in" hexValue="0x3ff451eb851eb852" name="maximumStepdown" value="1.27"/>
+        <Parameter expression="0" name="numberOfFinishingStepdowns" value="0"/>
+        <Parameter expression="0.008in" hexValue="0x3fca027525460aa6" name="finishingStepdown" value="0.20319999999999999"/>
+        <Parameter expression="tool_taperAngle" hexValue="0x0000000000000000" name="slopeAngle" value="0"/>
+        <Parameter expression="'vertically'" name="taperApproachMode" value="vertically"/>
+        <Parameter expression="false" name="onlyFinishFinal" value="false"/>
+        <Parameter expression="true" name="roughFinal" value="true"/>
+        <Parameter expression="false" name="useEvenStepdowns" value="false"/>
+        <Parameter expression="false" name="orderByDepth" value="false"/>
+        <Parameter expression="true" name="orderByIslands" value="true"/>
+        <Parameter expression="false" name="useThinWall" value="false"/>
+        <Parameter expression="false" name="useStockToLeave" value="false"/>
+        <Parameter expression="false" name="simpleStockToLeave" value="false"/>
+        <Parameter expression="false" name="smoothingFilter" value="false"/>
+        <Parameter expression="false" name="useFeedOptimization" value="false"/>
+        <Parameter expression="'disabled'" name="highFeedrateMode" value="disabled"/>
+        <Parameter expression="true" name="allowRapidRetract" value="true"/>
+        <Parameter expression="maximumStepdown + 1mm" hexValue="0x400228f5c28f5c29" name="safeDistance" value="2.27"/>
+        <Parameter expression="false" name="keepToolDown" value="false"/>
+        <Parameter expression="0in" hexValue="0x0000000000000000" name="liftHeight" value="0"/>
+        <Parameter expression="true" name="doLeadIn" value="true"/>
+        <Parameter expression="tool_diameter * 0.1" hexValue="0x3fd451eb851eb852" name="entry_radius" value="0.3175"/>
+        <Parameter expression="cornerMode == 'sharp with loop' ? 0.0deg : 90.0deg" hexValue="0x4056800000000000" name="entry_sweep" value="90"/>
+        <Parameter expression="tool_diameter * 0.1" hexValue="0x3fd451eb851eb852" name="entry_distance" value="0.3175"/>
+        <Parameter expression="false" name="entry_perpendicular" value="false"/>
+        <Parameter expression="entry_radius" hexValue="0x3fd451eb851eb852" name="entry_verticalRadius" value="0.3175"/>
+        <Parameter expression="true" name="doLeadOut" value="true"/>
+        <Parameter expression="true" name="exit_sameAsEntry" value="true"/>
+        <Parameter expression="false" name="doRamp" value="false"/>
+        <Parameter name="predrillPositions"/>
+        <Parameter name="entryPositions"/>
+        <Parameter expression="false" name="use_tool_stepdown" value="false"/>
+        <Parameter expression="false" name="use_tool_stepover" value="false"/>
+        <Parameter name="associatedView"/>
+      </Parameters>
+    </object>
+    <object comment="" configuration="Default" displayName="outline" expanded="false" hasNonDefaultTool="true" hideWarnings="false" id="5" notes="" optional="false" parent="2" protected="false" strategy="contour2d" toolId="2" valid="false" version="54" visible="false">
+      <Parameters>
+        <Parameter expression="'flat end mill'" name="tool_type" value="flat end mill"/>
+        <Parameter expression="'inches'" name="tool_unit" value="inches"/>
+        <Parameter expression="1" name="tool_number" value="1"/>
+        <Parameter expression="tool_number" name="tool_diameterOffset" value="1"/>
+        <Parameter expression="tool_number" name="tool_lengthOffset" value="1"/>
+        <Parameter expression="tool_number" name="tool_compensationOffset" value="1"/>
+        <Parameter expression="0" name="tool_turret" value="0"/>
+        <Parameter expression="false" name="tool_manualToolChange" value="false"/>
+        <Parameter expression="false" name="tool_breakControl" value="false"/>
+        <Parameter expression="true" name="tool_live" value="true"/>
+        <Parameter expression="'disabled'" name="tool_coolant" value="disabled"/>
+        <Parameter expression="'carbide'" name="tool_material" value="carbide"/>
+        <Parameter expression="'1/8&quot; 2-Flute Carbide Flat End Mill'" name="tool_description" value="1/8&quot; 2-Flute Carbide Flat End Mill"/>
+        <Parameter expression="''" name="tool_comment" value=""/>
+        <Parameter expression="'HQMaster'" name="tool_vendor" value="HQMaster"/>
+        <Parameter expression="''" name="tool_productId" value=""/>
+        <Parameter expression="0.125in" hexValue="0x4009666666666666" name="tool_diameter" value="3.1749999999999998"/>
+        <Parameter expression="0.669291in" hexValue="0x4030ffff6fb74800" name="tool_fluteLength" value="16.999991399999999"/>
+        <Parameter expression="tool_fluteLength" hexValue="0x4030ffff6fb74800" name="tool_shoulderLength" value="16.999991399999999"/>
+        <Parameter expression="0.75in" hexValue="0x40330ccccccccccc" name="tool_bodyLength" value="19.049999999999997"/>
+        <Parameter expression="1.51575in" hexValue="0x40434001a36e2eb1" name="tool_overallLength" value="38.500049999999995"/>
+        <Parameter expression="tool_diameter" hexValue="0x4009666666666666" name="tool_shaftDiameter" value="3.1749999999999998"/>
+        <Parameter expression="2" name="tool_numberOfFlutes" value="2"/>
+        <Parameter expression="true" name="holder_attached" value="true"/>
+        <Parameter expression="'TTS ER Collet Holder: ER20'" name="holder_description" value="TTS ER Collet Holder: ER20"/>
+        <Parameter expression="''" name="holder_comment" value=""/>
+        <Parameter expression="'Tormach'" name="holder_vendor" value="Tormach"/>
+        <Parameter expression="'31829'" name="holder_productId" value="31829"/>
+        <Parameter expression="''" name="holder_productLink" value=""/>
+        <Parameter expression="'TormachToolsAluminum'" name="holder_libraryName" value="TormachToolsAluminum"/>
+        <Parameter expression="''" name="tool_productLink" value=""/>
+        <Parameter expression="20000." hexValue="0x40d3880000000000" name="tool_spindleSpeed" value="20000"/>
+        <Parameter expression="tool_diameter * Math.PI * tool_spindleSpeed" hexValue="0x41085a191169fee1" name="tool_surfaceSpeed" value="199491.13350295185"/>
+        <Parameter expression="24000 pm" hexValue="0x40d7700000000000" name="tool_rampSpindleSpeed" value="24000"/>
+        <Parameter expression="50 in/min" hexValue="0x4093d80000000000" name="tool_feedCutting" value="1270"/>
+        <Parameter expression="tool_spindleSpeed > 0 ? tool_feedCutting/(tool_spindleSpeed * tool_numberOfFlutes) : 0.0" hexValue="0x3fa04189374bc6a8" name="tool_feedPerTooth" value="0.03175"/>
+        <Parameter expression="tool_type == 'probe' || tool_isJet || tool_isDepositing ? 40inpm:tool_feedCutting" hexValue="0x4093d80000000000" name="tool_feedEntry" value="1270"/>
+        <Parameter expression="tool_isDepositing ? 40inpm : tool_feedCutting" hexValue="0x4093d80000000000" name="tool_feedExit" value="1270"/>
+        <Parameter expression="tool_feedPlunge" hexValue="0x407a755555555555" name="tool_feedRamp" value="423.33333333333331"/>
+        <Parameter expression="(tool_type=='drill' || tool_type=='reamer' || tool_isDepositing)?(40inpm):(tool_feedCutting/3)" hexValue="0x407a755555555555" name="tool_feedPlunge" value="423.33333333333331"/>
+        <Parameter expression="tool_spindleSpeed > 0 ? tool_feedPlunge/tool_spindleSpeed : 0.0" hexValue="0x3f95acb6f46508e0" name="tool_feedPerRevolution" value="0.021166666666666667"/>
+        <Parameter expression="true" name="tool_clockwise" value="true"/>
+        <Parameter expression="'none'" name="featureOperationId" value="none"/>
+        <Parameter expression="'selection-contours'" name="contourMode" value="selection-contours"/>
+        <Parameter name="contours"/>
+        <Parameter expression="0in" hexValue="0x0000000000000000" name="tangentialExtensionDistance" value="0"/>
+        <Parameter expression="false" name="doSeparateTangentialEndExtension" value="false"/>
+        <Parameter expression="false" name="useStockContours" value="false"/>
+        <Parameter expression="false" name="group_tabs" value="false"/>
+        <Parameter expression="false" name="useRestMachining" value="false"/>
+        <Parameter expression="false" name="doWrap" value="false"/>
+        <Parameter expression="false" name="overrideToolView" value="false"/>
+        <Parameter expression="'from retract height'" name="clearanceHeight_mode" value="from retract height"/>
+        <Parameter expression="0.214 in" hexValue="0x4015be0ded288ce7" name="clearanceHeight_offset" value="5.4356"/>
+        <Parameter expression="'from stock top'" name="retractHeight_mode" value="from stock top"/>
+        <Parameter expression="0.125 in" hexValue="0x4009666666666666" name="retractHeight_offset" value="3.1749999999999998"/>
+        <Parameter expression="'from stock top'" name="feedHeight_mode" value="from stock top"/>
+        <Parameter expression="0.12 in" hexValue="0x4008624dd2f1a9fc" name="feedHeight_offset" value="3.048"/>
+        <Parameter expression="'from stock top'" name="topHeight_mode" value="from stock top"/>
+        <Parameter expression="1/64 inch" hexValue="0x3f90000000000000" name="topHeight_offset" value="0.015625"/>
+        <Parameter expression="'from stock bottom'" name="bottomHeight_mode" value="from stock bottom"/>
+        <Parameter expression="-0.03125 in" hexValue="0xbfe9666666666666" name="bottomHeight_offset" value="-0.79374999999999996"/>
+        <Parameter expression="0.0004in" hexValue="0x3f84cec41dd1a21f" name="tolerance" value="0.010160000000000001"/>
+        <Parameter expression="tolerance * 0.5" hexValue="0x3f74cec41dd1a21f" name="contourTolerance" value="0.0050800000000000003"/>
+        <Parameter expression="tolerance" hexValue="0x3f84cec41dd1a21f" name="calculationTolerance" value="0.010160000000000001"/>
+        <Parameter expression="0.01*calculationTolerance" hexValue="0x3f1aa242b58735ea" name="thinningTolerance" value="0.0001016"/>
+        <Parameter expression="0.0004in" hexValue="0x3f84cec41dd1a21f" name="chainingTolerance" value="0.010160000000000001"/>
+        <Parameter expression="'left'" name="compensation" value="left"/>
+        <Parameter expression="'computer'" name="compensationType" value="computer"/>
+        <Parameter expression="0.0" hexValue="0x0000000000000000" name="minimumCuttingRadius" value="0"/>
+        <Parameter expression="0in" hexValue="0x0000000000000000" name="finishingSmoothingDeviation" value="0"/>
+        <Parameter expression="false" name="doMultipleFinishingPasses" value="false"/>
+        <Parameter expression="tool_feedCutting" hexValue="0x4093d80000000000" name="finishFeedrate" value="1270"/>
+        <Parameter expression="false" name="nullPass" value="false"/>
+        <Parameter expression="0in" hexValue="0x0000000000000000" name="finishingOverlap" value="0"/>
+        <Parameter expression="0in" hexValue="0x0000000000000000" name="leadEndDistance" value="0"/>
+        <Parameter expression="'roll'" name="cornerMode" value="roll"/>
+        <Parameter expression="0" hexValue="0x0000000000000000" name="fragmentExtensionDistance" value="0"/>
+        <Parameter expression="0" hexValue="0x0000000000000000" name="tangentialFragmentExtensionDistance" value="0"/>
+        <Parameter expression="false" name="preserveOrder" value="false"/>
+        <Parameter expression="false" name="bothWays" value="false"/>
+        <Parameter expression="false" name="doRoughingPasses" value="false"/>
+        <Parameter expression="true" name="doMultipleDepths" value="true"/>
+        <Parameter expression="0.05 in" hexValue="0x3ff451eb851eb852" name="maximumStepdown" value="1.27"/>
+        <Parameter expression="0" name="numberOfFinishingStepdowns" value="0"/>
+        <Parameter expression="0.008in" hexValue="0x3fca027525460aa6" name="finishingStepdown" value="0.20319999999999999"/>
+        <Parameter expression="tool_taperAngle" hexValue="0x0000000000000000" name="slopeAngle" value="0"/>
+        <Parameter expression="'vertically'" name="taperApproachMode" value="vertically"/>
+        <Parameter expression="false" name="onlyFinishFinal" value="false"/>
+        <Parameter expression="true" name="roughFinal" value="true"/>
+        <Parameter expression="false" name="useEvenStepdowns" value="false"/>
+        <Parameter expression="false" name="orderByDepth" value="false"/>
+        <Parameter expression="true" name="orderByIslands" value="true"/>
+        <Parameter expression="false" name="useThinWall" value="false"/>
+        <Parameter expression="false" name="useStockToLeave" value="false"/>
+        <Parameter expression="false" name="simpleStockToLeave" value="false"/>
+        <Parameter expression="false" name="smoothingFilter" value="false"/>
+        <Parameter expression="false" name="useFeedOptimization" value="false"/>
+        <Parameter expression="'disabled'" name="highFeedrateMode" value="disabled"/>
+        <Parameter expression="true" name="allowRapidRetract" value="true"/>
+        <Parameter expression="maximumStepdown + 1mm" hexValue="0x400228f5c28f5c29" name="safeDistance" value="2.27"/>
+        <Parameter expression="false" name="keepToolDown" value="false"/>
+        <Parameter expression="0in" hexValue="0x0000000000000000" name="liftHeight" value="0"/>
+        <Parameter expression="true" name="doLeadIn" value="true"/>
+        <Parameter expression="tool_diameter * 0.1" hexValue="0x3fd451eb851eb852" name="entry_radius" value="0.3175"/>
+        <Parameter expression="cornerMode == 'sharp with loop' ? 0.0deg : 90.0deg" hexValue="0x4056800000000000" name="entry_sweep" value="90"/>
+        <Parameter expression="tool_diameter * 0.1" hexValue="0x3fd451eb851eb852" name="entry_distance" value="0.3175"/>
+        <Parameter expression="false" name="entry_perpendicular" value="false"/>
+        <Parameter expression="entry_radius" hexValue="0x3fd451eb851eb852" name="entry_verticalRadius" value="0.3175"/>
+        <Parameter expression="true" name="doLeadOut" value="true"/>
+        <Parameter expression="true" name="exit_sameAsEntry" value="true"/>
+        <Parameter expression="false" name="doRamp" value="false"/>
+        <Parameter name="predrillPositions"/>
+        <Parameter name="entryPositions"/>
+        <Parameter expression="false" name="use_tool_stepdown" value="false"/>
+        <Parameter expression="false" name="use_tool_stepover" value="false"/>
+        <Parameter name="associatedView"/>
+      </Parameters>
+    </object>
+  </docObjects>
+
+</document>

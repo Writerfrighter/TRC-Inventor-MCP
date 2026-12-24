@@ -42,7 +42,7 @@ except ImportError:  # SDK 1.x
 
 from contextlib import asynccontextmanager, contextmanager
 
-from . import adsk_proxy, joints, modeling
+from . import __version__, adsk_proxy, joints, modeling
 from ._env import env_flag
 from .com_bridge import InventorBridge, InventorError, early_bound, unwrap
 
@@ -101,17 +101,17 @@ async def _lifespan(_server):
             watch.cancel()
 
 
-def _icon() -> dict[str, Any]:
-    if not _SDK2:   # older 1.x servers don't take icons
+def _icon_and_version() -> dict[str, Any]:
+    if not _SDK2:   # 1.x servers don't take them
         return {}
     with open(os.path.join(os.path.dirname(__file__), "icon.png"), "rb") as f:
         src = "data:image/png;base64," + base64.b64encode(f.read()).decode()
-    return {"icons": [Icon(src=src, mime_type="image/png", sizes=["256x256"])]}
+    return {"icons": [Icon(src=src, mime_type="image/png", sizes=["256x256"])], "version": __version__}
 
 
 mcp = _Server(
     "inventor",
-    **_icon(),
+    **_icon_and_version(),
     lifespan=_lifespan,
     instructions=(
         "Tools for a live Autodesk Inventor session. Units: mm, degrees, kg. "
@@ -125,7 +125,8 @@ mcp = _Server(
         "plate, call plan_lightening_pockets, show the user the preview, then "
         "apply_lightening_pockets with the plan_id. To fill an assembly's lined-up holes with "
         "bearings, shafts, bolts, belts, gears and motors, call plan_auto_assembly, show the user "
-        "the plan, and call apply_auto_assembly only after they agree. Every sketch you create or edit must "
+        "the plan, and call apply_auto_assembly only after they agree. For one hole or belt use insert_part, "
+        "and search_parts to find vendor parts. Every sketch you create or edit must "
         "end fully dimensioned (Sketch.ConstraintStatus == 51713), except lightening-pocket "
         "sketches and data-driven geometry (computed by a simulation or fitted to data, e.g. a "
         "simulated ball path or dozens of loft sections), which stay undimensioned; mark those "
@@ -411,24 +412,24 @@ def component_definition(doc: Any) -> Any:
 
 
 def find_occurrence(asm_def: Any, path: str) -> Any:
-    parts = [p for p in path.replace("\\", "/").split("/") if p]
-    if not parts:
+    rest = path.replace("\\", "/").strip("/")
+    if not rest:
         raise InventorError("Empty occurrence path.")
     collection = asm_def.Occurrences
-    occ = None
-    for depth, name in enumerate(parts):
-        match = None
-        for candidate in items(collection):
-            if candidate.Name.lower() == name.lower():
-                match = candidate
+    occ, where = None, "the top level"
+    while rest:
+        # by whole names, longest first: a name can have a slash itself ("Screw 10 - 24 x 1/2:1")
+        for candidate in sorted(items(collection), key=lambda o: -len(o.Name)):
+            name = candidate.Name
+            if (rest + "/").lower().startswith(name.lower() + "/"):
                 break
-        if match is None:
+        else:
             available = ", ".join(o.Name for o in items(collection))
-            where = "/".join(parts[:depth]) or "the top level"
             raise InventorError(
-                f"No occurrence '{name}' under {where}. Available: {available}"
+                f"No occurrence '{rest}' under {where}. Available: {available}"
             )
-        occ = match
+        occ, where = candidate, name
+        rest = rest[len(name):].strip("/")
         collection = occ.SubOccurrences
     return occ
 
@@ -567,18 +568,22 @@ def json_value(v: Any) -> Any:
 # ---------------------------------------------------------------------------
 @inventor_tool(retry=True, read_only=True, launch=False)
 def inventor_status(app):
-    """Check the Inventor connection: version, active document, open document count. Doesn't start Inventor."""
-    left_open = {} if not bridge.left_open else {"warning": (
+    """Check the Inventor connection: version, active document, open document count, and which copy of this server
+    is running. Doesn't start Inventor."""
+    unsaved = bridge.left_open()
+    server = {"server": {"version": __version__, "folder": os.path.dirname(__file__)}}
+    left_open = {} if not unsaved else {"warning": (
         "The user closed an Inventor window while these hidden documents had unsaved changes, so that Inventor is still "
-        f"running with no window: {', '.join(bridge.left_open)}. Tell the user; ending it in Task Manager discards them.")}
+        f"running with no window: {', '.join(unsaved)}. Tell the user; ending it in Task Manager discards them.")}
     if app is None:
-        return {"connected": False, "scripting_enabled": SCRIPTING_ENABLED, **left_open,
+        return {"connected": False, **server, "scripting_enabled": SCRIPTING_ENABLED, **left_open,
                 "message": "Inventor isn't running. " + ("The next tool that needs it will start it."
                                                          if bridge.launch_if_missing else "Ask the user to start it.")}
     active = app.ActiveDocument
     return {
         **left_open,
         "connected": True,
+        **server,
         "version": safe(lambda: app.SoftwareVersion.DisplayVersion),
         "project": safe(lambda: app.DesignProjectManager.ActiveDesignProject.FullFileName),
         "active_document": None
@@ -1391,7 +1396,7 @@ def _plan_in_shaper(auto, doc, opts: dict):
     stats = _shaper_json(text)
     with open(stats.pop("preview_png"), "rb") as f:
         png = f.read()
-    pocketing.PLANS[plan_id] = {"path": doc.FullFileName, "shaper": True, "stats": stats, "created": time.time()}
+    pocketing.PLANS[plan_id] = {"path": doc.FullFileName, "match": opts.get("match_path"), "shaper": True, "stats": stats, "created": time.time()}
     return [json.dumps(stats, indent=1), Image(data=png, format="png")]
 
 
@@ -1399,45 +1404,58 @@ def _plan_in_shaper(auto, doc, opts: dict):
 def plan_lightening_pockets(
     app,
     part: str,
-    web_mm: float = 6.0,
-    edge_margin_mm: float = 6.0,
-    hole_margin_mm: float = 8.0,
-    large_opening_margin_mm: float = 15.0,
-    corner_radius_mm: float = 3.2,
-    min_pocket_width_mm: float = 12.0,
-    min_pocket_area_mm2: float = 200.0,
     style: Literal["uniform", "spokes"] = "uniform",
+    web_mm: Optional[float] = None,
+    edge_margin_mm: Optional[float] = None,
+    hole_margin_mm: Optional[float] = None,
+    large_opening_margin_mm: float = 15.0,
+    corner_radius_mm: Optional[float] = None,
+    min_pocket_width_mm: Optional[float] = None,
+    min_pocket_area_mm2: Optional[float] = None,
     cell_sizes_mm: Optional[list[float]] = None,
     truss_angle_deg: Optional[float] = None,
+    match_part: Optional[str] = None,
+    look: int = 1,
+    openness: Optional[float] = None,
 ):
-    """Plan triangular-truss lightening pockets for a flat plate and return a preview image plus stats (mass saved, pocket count). Changes nothing. part: part name/path, or occurrence in the active assembly ('Turret_Plate:1'). style 'uniform' (default, cleanest look): constant-width webs, and pockets that hit a hole's keep-out are trimmed with a straight edge along a truss direction, so every hole sits in a solid pad. style 'spokes': pockets wrap around holes and holes are tied in with extra spokes. Large openings (e.g. bearing tracks) get a wider margin and pockets follow their curve. Corners become real Inventor fillets of corner_radius_mm (3.2 mm suits a 1/4" bit). truss_angle_deg pins the truss rotation (0 = triangles with a horizontal edge, 30 = pointing sideways); by default both are tried. Apply with apply_lightening_pockets(plan_id)."""
+    """Plan lightening pockets for a flat plate and return a preview image plus stats (mass saved, pocket count). Changes nothing. part: part name/path, or occurrence in the active assembly ('Turret_Plate:1'). style 'uniform' (default): an even triangular truss with constant-width webs; pockets that hit a hole's keep-out are trimmed with a straight edge, so every hole sits in a solid pad. style 'spokes': ribs run from hole to hole and meet in pairs at the plate's edge, like the team's hand-pocketed 2026 shooter sideplates; picked for looks, takes a few seconds, needs the Shaper add-in. Only for 'spokes': look picks one of up to 4 different layouts (1 = best; looks_available in the result), match_part is a second plate (e.g. the other sideplate, mirrored or not) that gets the same ribs in the same plan, openness runs from 0 (tight zigzag) to 1 (few large pockets), by default set by the plate's width. Only for 'uniform': cell_sizes_mm, and truss_angle_deg to pin the truss rotation (0 = triangles with a horizontal edge, 30 = pointing sideways). Sizes left out use the style's own: uniform web 6, edge 6, holes 8, corner radius 3.2 (suits a 1/4" bit), min width 12, min area 200; spokes web 7.62, edge 5.08, holes 5.08, corner radius 2.2 (needs a bit of 4 mm or less), min width 5, min area 30. Large openings (e.g. bearing tracks) get large_opening_margin_mm. Corners become real Inventor fillets. Apply with apply_lightening_pockets(plan_id)."""
     from . import pocketing
 
-    pocketing.require_shapely()
     doc = resolve_document(app, part, (K_PART,))
-    settings = pocketing.PocketSettings(
-        web=web_mm, edge_margin=edge_margin_mm, hole_margin=hole_margin_mm,
-        opening_margin=large_opening_margin_mm, corner_radius=corner_radius_mm,
-        min_width=min_pocket_width_mm, min_area=min_pocket_area_mm2, style=style, support_holes=(style == "spokes"),
-        cell_sizes=list(cell_sizes_mm) if cell_sizes_mm else None,
-        angles=[truss_angle_deg] if truss_angle_deg is not None else None,
-    )
-    if corner_radius_mm * 2 > min_pocket_width_mm:
-        raise InventorError("min_pocket_width_mm must be at least twice corner_radius_mm.")
     auto = _shaper(app) if doc.FullFileName else None   # the add-in opens parts by path
+    opts = {
+        "web_mm": web_mm, "edge_margin_mm": edge_margin_mm, "hole_margin_mm": hole_margin_mm,
+        "large_opening_margin_mm": large_opening_margin_mm, "corner_radius_mm": corner_radius_mm,
+        "min_pocket_width_mm": min_pocket_width_mm, "min_pocket_area_mm2": min_pocket_area_mm2,
+        "style": style, "cell_sizes_mm": cell_sizes_mm, "truss_angle_deg": truss_angle_deg}
+    if style == "spokes":
+        if auto is None:
+            raise InventorError("Style 'spokes' is planned by the Shaper add-in: save the part and make sure Shaper is loaded, or use style 'uniform'.")
+        opts |= {"look": look, "openness": openness}
+        if match_part is not None:
+            mate = resolve_document(app, match_part, (K_PART,))
+            if not mate.FullFileName:
+                raise InventorError(f"Save {mate.DisplayName} first.")
+            opts["match_path"] = mate.FullFileName
+    elif match_part is not None or look != 1 or openness is not None:
+        raise InventorError("match_part, look and openness only work with style 'spokes'.")
+    if style == "uniform" and (corner_radius_mm or 3.2) * 2 > (min_pocket_width_mm or 12.0):
+        raise InventorError("min_pocket_width_mm must be at least twice corner_radius_mm.")
     if auto is not None:
-        return _plan_in_shaper(auto, doc, {
-            "web_mm": web_mm, "edge_margin_mm": edge_margin_mm, "hole_margin_mm": hole_margin_mm,
-            "large_opening_margin_mm": large_opening_margin_mm, "corner_radius_mm": corner_radius_mm,
-            "min_pocket_width_mm": min_pocket_width_mm, "min_pocket_area_mm2": min_pocket_area_mm2,
-            "style": style, "cell_sizes_mm": cell_sizes_mm, "truss_angle_deg": truss_angle_deg})
+        return _plan_in_shaper(auto, doc, {k: v for k, v in opts.items() if v is not None})
+    pocketing.require_shapely()
+    given = {"web": web_mm, "edge_margin": edge_margin_mm, "hole_margin": hole_margin_mm, "corner_radius": corner_radius_mm,
+             "min_width": min_pocket_width_mm, "min_area": min_pocket_area_mm2,
+             "cell_sizes": list(cell_sizes_mm) if cell_sizes_mm else None,
+             "angles": [truss_angle_deg] if truss_angle_deg is not None else None}
+    settings = pocketing.PocketSettings(opening_margin=large_opening_margin_mm, **{k: v for k, v in given.items() if v is not None})
     r = pocketing.plan(app, doc, settings)
     return [json.dumps(r["stats"], indent=1), Image(data=r["png"], format="png")]
 
 
 @inventor_tool(destructive=True)
 def apply_lightening_pockets(app, plan_id: str, replace_existing: bool = True):
-    """Cut a planned set of lightening pockets (from plan_lightening_pockets) into the part: one through-cut feature 'Lightening Pockets' plus fillet feature(s) 'Pocket Fillets'. Existing pockets from an earlier run are replaced only after the new ones succeed; on any failure the part is left as it was. Reports mass before/after against the plan. The pocket sketch is intentionally left undimensioned (team rule: pockets are regenerated, not hand-edited). Does not save."""
+    """Cut a planned set of lightening pockets (from plan_lightening_pockets) into the part: one through-cut feature 'Lightening Pockets' plus fillet feature(s) 'Pocket Fillets'. Existing pockets from an earlier run are replaced only after the new ones succeed; on any failure the part is left as it was. Reports mass before/after against the plan. A plan with match_part cuts both plates (matched_plate in the result). The pocket sketch is intentionally left undimensioned (team rule: pockets are regenerated, not hand-edited). Does not save."""
     from . import pocketing
 
     plan = pocketing.PLANS.get(plan_id)
@@ -1448,9 +1466,10 @@ def apply_lightening_pockets(app, plan_id: str, replace_existing: bool = True):
         if auto is None:
             raise InventorError("The Shaper add-in that made this plan isn't loaded any more. Plan again.")
         if not replace_existing:   # Shaper always replaces
-            cd = resolve_document(app, plan["path"], (K_PART,)).ComponentDefinition
-            if existing := pocketing._existing_pocket_features(cd):
-                raise InventorError(f"Part already has {[f.Name for f in existing]}; pass replace_existing=True to replace them.")
+            for path in filter(None, (plan["path"], plan.get("match"))):
+                cd = resolve_document(app, path, (K_PART,)).ComponentDefinition
+                if existing := pocketing._existing_pocket_features(cd):
+                    raise InventorError(f"{os.path.basename(path)} already has {[f.Name for f in existing]}; pass replace_existing=True to replace them.")
         return _shaper_json(auto.ApplyPockets(plan_id))
     previous = app.ActiveDocument
     doc = open_for_edit(app, resolve_document(app, plan["path"], (K_PART,)))
@@ -1483,21 +1502,21 @@ def remove_lightening_pockets(app, part: str):
 
 
 # ---------------------------------------------------------------------------
-# auto-assembly (Shaper's own planner; there is no Python version)
+# Shaper's own tools: auto-assembly, part search, hole cards, sizes, check (there is no Python version)
 # ---------------------------------------------------------------------------
-def _shaper_auto(app, entry: str, *args):
-    """Shaper's answer from one of its auto-assembly entry points."""
+def _shaper_call(app, entry: str, *args):
+    """Shaper's answer from one of its entry points."""
     auto = _shaper(app)
     if auto is None:
         raise InventorError(
-            "Auto-assembly needs the Shaper add-in, and it isn't loaded in Inventor (or is a very old build). "
+            "This needs the Shaper add-in, and it isn't loaded in Inventor (or is a very old build). "
             "Close Inventor, run `inventor-mcp install`, and start Inventor again. If it's already installed, "
             "check that Shaper is loaded in Inventor's Add-In Manager.")
     try:
         answer = getattr(auto, entry)
     except AttributeError:
         raise InventorError(
-            "The Shaper add-in in Inventor is an older build without auto-assembly for chat. "
+            "The Shaper add-in in Inventor is an older build without this tool. "
             "Update this package, close Inventor, run `inventor-mcp install`, and start Inventor again.") from None
     # late binding reads a method without arguments as a property, so it may have answered already
     return _shaper_json(answer(*args) if callable(answer) else answer)
@@ -1506,16 +1525,66 @@ def _shaper_auto(app, entry: str, *args):
 # read_only: the assembly isn't touched. Previews can still write new part files (a cut shaft, a Content
 # Center screw), so `inventor-mcp install` doesn't pre-allow it (installer.allow_rules).
 @inventor_tool(retry=True, read_only=True)
-def plan_auto_assembly(app):
-    """Work out the bearings, shafts, bolts, spacers, belts, gears and motors that belong in the active assembly's lined-up holes, pitch circles and motor mounts (needs the Shaper add-in). Inserts nothing and leaves the assembly unchanged; it may create part files the plan needs, such as a shaft cut to length. Returns a plan_id and one line per insert: index, kind, title, note, used_by_default, parts (how many it adds) and error (why it can't be made). ALWAYS show the user the plan first: what would go in, what doesn't fit and why, and any ⚠ in the notes. Then wait for their OK before calling apply_auto_assembly; never apply in the same turn as planning. Only the newest plan can be applied."""
-    return _shaper_auto(app, "PlanAuto")
+def plan_auto_assembly(app, tapped_standoffs: bool = False):
+    """Work out the bearings, shafts, bolts, spacers, belts, gears and motors that belong in the active assembly's lined-up holes, pitch circles and motor mounts (needs the Shaper add-in). Inserts nothing and leaves the assembly unchanged; it may create part files the plan needs, such as a shaft cut to length. Returns a plan_id and one line per insert: index, kind, title, note, used_by_default, parts (how many it adds) and error (why it can't be made). ALWAYS show the user the plan first: what would go in, what doesn't fit and why, and any ⚠ in the notes. Then wait for their OK before calling apply_auto_assembly; never apply in the same turn as planning. Only the newest plan can be applied.
+Screws go straight into holes that are already tapped (a tapped Hole feature, or a plain hole at the tap drill size of the screw through the other plate), with no nut. tapped_standoffs=True: where two plates have a gap between them, use a standoff tapped at both ends and a screw from outside each plate, instead of a through bolt, nut and spacer; pass it when the user wants tapped connections or fewer nuts. Plates that touch are still bolted unless one is tapped: add_holes(tapped=...) does that, but it changes the part everywhere it's used, so ask first."""
+    return _shaper_call(app, "PlanAutoStandoffs" if tapped_standoffs else "PlanAuto")
 
 
 # destructive isn't quite true (it only adds), but it keeps clients asking: nothing goes in without the user's OK
 @inventor_tool(destructive=True)
 def apply_auto_assembly(app, plan_id: str, lines: Optional[list[int]] = None):
     """Insert a plan from plan_auto_assembly into the active assembly, as one undo step. Call this only after the user has seen that plan and agreed to it. lines: the line indexes to insert, when the user wants only some (default: every line with used_by_default). Lines can depend on each other: motor screws go with their motor, and shaft spacers leave room for the planned pulleys and gears. Refused if the assembly changed since planning, another one is active, or the plan was already applied: plan again and show the user the new plan. Closes Shaper's card if it's open. Returns what was inserted, what failed and why, what was left out, and overlaps; tell the user about all of them. Does not save the assembly; generated parts are copied to a 'Shaper Parts' folder beside it."""
-    return _shaper_auto(app, "ApplyAuto", plan_id, json.dumps(lines))
+    return _shaper_call(app, "ApplyAuto", plan_id, json.dumps(lines))
+
+
+@inventor_tool(retry=True, read_only=True)
+def search_parts(app, query: str, kind: str = "", limit: int = 20):
+    """Search the team's CAD library through the Shaper add-in: vendor parts (goBILDA, REV, WCP, ...) by name, size or part number, in any spelling ('1/2 hex bearing', '36 tooth gt2 pulley', 'm4x10 screw', 'REV-21-1650'), best match first. kind narrows it: bearing, shaft, pulley, gear, sprocket, motor, screw, nut, spacer, standoff, wheel, ... closest_only means nothing matched every word, so these are the nearest; say so. Each part has a title, sku, vendor, kind and file path. To put one in the assembly: insert_part for a bearing (part=sku or path) or anything else that goes in a hole, place_component(path) for the rest. Changes nothing."""
+    return _shaper_call(app, "SearchParts", query, kind.strip().lower(), max(1, min(limit, 100)))
+
+
+# destructive for the same reason as apply_auto_assembly
+@inventor_tool(destructive=True)
+def insert_part(
+    app,
+    holes: Optional[list[dict[str, Any]]] = None,
+    kind: Optional[Literal["bolt", "bearing", "shaft", "belt"]] = None,
+    part: Optional[str] = None,
+    options: Optional[dict[str, str]] = None,
+    tolerance_mm: float = 5.0,
+):
+    """Put hardware in one or two holes of the active assembly, sized, seated and constrained by the Shaper add-in as if the user had clicked them. One undo step; doesn't save.
+holes: one or two {'occurrence': 'Plate:1', 'near_mm': [x,y,z]} (assembly mm, a point on or near the hole's edge; snaps as find_geometry does); omit to use the hole edges the user has selected.
+One hole: a bolt (with nut) through that part, or a bearing. Two holes on one axis: a bolt through the whole stack or a shaft between them; pick the edges on the stack's two OUTER faces. The first hole gets the bolt's head. Two parallel holes: a belt with a pulley on each.
+kind: which of those to insert. Without it nothing goes in: you get what fits, each with its title, note, error and options (every setting's value and choices). Look first unless the user was specific.
+options: settings to change, by the names and choices listed, e.g. {'Length': '16 mm', 'Head': 'Button', 'Nut': 'None'} ('Nut': 'Tapped standoff' where a gap between two plates allows one) or {'Type': 'HTD 5mm', 'A': '18T', 'B': '36T'}. part: a certain bearing, by sku or path from search_parts.
+Looking creates no files; inserting can create the part files it needs (a new screw size, a generated pulley or shaft). For a whole assembly's holes at once use plan_auto_assembly. Returns what went in, parts_added and overlaps (tell the user about any), and the holes it used."""
+    if holes is not None and len(holes) not in (1, 2):
+        raise InventorError("Give one or two holes, or leave holes out to use the user's selection.")
+    edges = []
+    if holes:
+        doc = require(safe(lambda: app.ActiveEditDocument) or find_document(app, None), K_ASSEMBLY)   # the one Shaper works in
+        for h in holes:
+            if not h.get("occurrence") or not h.get("near_mm"):
+                raise InventorError("Each hole needs 'occurrence' and 'near_mm'.")
+            entity, occ = joints.locate(app, find_occurrence, doc.ComponentDefinition, h["occurrence"], h["near_mm"], "circle", tolerance_mm)
+            edges.append(joints.proxy(occ, entity))
+    first, second = (edges + [None, None])[:2]
+    result = _shaper_call(app, "InsertPart", first, second, json.dumps({"kind": kind, "part": part, "options": options}))
+    return {**result, "holes": [joints.describe(e) for e in edges]} if edges else result
+
+
+@inventor_tool(retry=True, read_only=True)
+def size_drive(app, teeth_a: int, teeth_b: int, center_mm: Optional[float] = None, drive: str = ""):
+    """Size a belt, chain or gear pair with Shaper's calculator. For belts and chains: the next shorter and longer one for this center distance, with the exact center each needs and how far that moves it (change_mm). For gears: the center distance. drive: 'GT2 3mm', 'GT2 2mm', 'HTD 3mm', 'HTD 5mm', '#25', '#35', '20 DP', '32 DP', 'Module 0.8', 'Module 1' or 'Module 1.5'; leave it out to compare all. center_mm is needed for belts and chains. Sizes come from the pitch: check that the belt is sold before relying on it. Changes nothing."""
+    return _shaper_call(app, "SizeDrive", float(center_mm or 0), teeth_a, teeth_b, drive.strip())
+
+
+@inventor_tool(retry=True, read_only=True)
+def check_hardware(app):
+    """Shaper's check of the active assembly: constraints and joints that are broken, and screws and nuts held by none. Looks at the top level only, not inside sub-assemblies. Use check_interference for parts that overlap. Changes nothing."""
+    return _shaper_call(app, "CheckHardware")
 
 
 # ---------------------------------------------------------------------------

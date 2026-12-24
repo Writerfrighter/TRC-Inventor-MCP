@@ -39,7 +39,6 @@ def synthetic():
               Polygon([(40, 30), (70, 30), (70, 45), (40, 45)])]       # a slot-ish cutout
     return [
         {"name": "rect_uniform", "outer": rect, "holes": holes, "arcs": [], "style": "uniform"},
-        {"name": "rect_spokes", "outer": rect, "holes": holes, "arcs": [], "style": "spokes"},
         {"name": "round", "outer": round_plate, "holes": rholes, "arcs": [(0, 0, 125)], "style": "uniform"},
         {"name": "ell", "outer": ell, "holes": lholes, "arcs": [], "style": "uniform"},
     ]
@@ -55,7 +54,7 @@ def load_real(path):
 
 
 def run(plate):
-    s = P.PocketSettings(style=plate["style"], support_holes=plate["style"] == "spokes")
+    s = P.PocketSettings()
     t = time.time()
     lay = P.make_layout(plate["outer"], plate["holes"], s, outer_arcs=plate["arcs"])
     dt = time.time() - t

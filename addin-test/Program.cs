@@ -32,6 +32,12 @@ Check(Fasteners.Names("10-24 UNC", Th("#10-24 UNC")) && !Fasteners.Names("10-24 
 Check(Fasteners.Names("10-32 UNF", Th("#10-32 UNF")), "tap 10-32 UNF");
 Check(Fasteners.Names("#10", Th("#10-24 UNC")) && Fasteners.Names("#10", Th("#10-32 UNF")) && !Fasteners.Names("#10", Th("1/4-20 UNC")), "clearance #10");
 Check(Fasteners.Names("M5x0.8", Th("M5")) && Fasteners.Names("M3", Th("M3")) && !Fasteners.Names("M3", Th("M4")), "metric specs");
+string Tap(double tap, double clear, string sys) => Fasteners.TapFor(tap, clear, sys)?.Name ?? "none";
+Check(Tap(3.797, 5.11, "inch") == "#10-24 UNC" && Tap(4.04, 5.11, "inch") == "#10-32 UNF" && Tap(5.105, 6.53, "inch") == "1/4-20 UNC" && Tap(4.2, 5.5, "metric") == "M5", "a tap drill under a clearance hole is tapped");
+Check(Tap(4.3, 5.5, "metric") == "none" && Tap(5.11, 5.11, "inch") == "none" && Tap(5.11, 3.797, "inch") == "none" && Tap(2.5, 6.5, "metric") == "none", "two clearance holes, or the wrong way round, aren't");
+Check(Fasteners.StandoffTap(38.1, Th("#10-24 UNC")) == (12.7, false) && Fasteners.StandoffTap(20, Th("#10-24 UNC")) == (10, true), "standoff thread depth");
+Check(Fasteners.StandoffFits(12, Th("#10-24 UNC")) && !Fasteners.StandoffFits(11, Th("#10-24 UNC")), "a short gap has no room for a standoff");
+Check(Fasteners.Tap(Th("M4")) == ("ISO Metric profile", "M4x0.7", "6H") && Fasteners.Tap(Th("#10-32 UNF")).Name == "10-32 UNF", "thread names for Inventor");
 Check(Fasteners.Names("1/4", Th("1/4-20 UNC")) && !Fasteners.Names("#4", Th("1/4-20 UNC")), "1/4 vs #4");
 Check(Hidden(@"REV\A.ipt"), "REV\\A.ipt hidden");
 Check(Hidden(@"Gobilda\3626-0014-0072\Tire.ipt"), "goBILDA wheel tire hidden");
@@ -56,6 +62,7 @@ foreach (var (n, want) in new[] { ("36t x 9mm Wide Aluminum Pulley (GT2 3mm, 1/2
     ("5mm HTD Pitch Aluminum Hub Mount Timing Belt Pulley (14mm Bore, 24 Tooth)", ("HTD 5mm", 24)),
     ("12 Tooth GT2 3mm Pitch Pulley", ("GT2 3mm", 12)), ("Pulley_GT2_3mm_15T_8mm REX", ("GT2 3mm", 15)) })
     Check(Calc.PulleySize(n) == want, $"pulley size: {n}");
+Check(Math.Abs(Calc.GearCenter(18, 36, "20 DP") - 34.29) < 1e-9 && Math.Abs(Calc.GearCenter(18, 36, "Module 1.5") - 40.5) < 1e-9, "gear centers");
 Console.WriteLine("--- library pulleys by belt type");
 foreach (var g in lib.OfType("pulley").Select(p => Calc.PulleySize(p.name.Replace('_', ' ') + " " + p.Title)).Where(x => x != null)
     .GroupBy(x => x.Value.Type).OrderBy(g => g.Key))

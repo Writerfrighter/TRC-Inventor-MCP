@@ -33,7 +33,7 @@ namespace ShaperAddIn
 
         // Plans the active assembly and inserts nothing. Previews make or open the part files the lines
         // need (as the card's do), and some lines only find out there that they can't be made.
-        public string PlanAuto()
+        public string PlanAuto(bool standoffs = false)
         {
             try
             {
@@ -42,6 +42,7 @@ namespace ShaperAddIn
                 var o = ForChat(plan, () =>
                 {
                     var (lines, stacks, drives, mounts, skipped) = AutoLines();
+                    if (standoffs) KeepSettings(() => UseStandoffs(lines));
                     plan.Lines = lines;
                     var rows = new JsonArray();
                     foreach (var l in lines)   // in order: shaft spacers fill around what the lines before them placed
