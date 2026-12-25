@@ -139,6 +139,12 @@ namespace ShaperAddIn
             double x = 0, y = 0, z = 0;
             int p = 1;
             double F(int i) => BitConverter.ToSingle(b, p + 1 + 4 * i);
+            int Skip(int head)   // a length-prefixed record; a bad length would loop forever on Inventor's UI thread
+            {
+                int n = BitConverter.ToInt32(b, p + 1);
+                if (n < 0 || n > b.Length - p - head) throw new InvalidDataException($"Inventor CAM's toolpath has a record with a bad length ({n}).");
+                return head + n;
+            }
             void To(double nx, double ny, double nz) { x = nx; y = ny; z = nz; o.Add(new CoordinateZ(x, y, z)); }
             void Arc(double ex, double ey, double ez, double cx, double cy, bool ccw)
             {
@@ -163,8 +169,8 @@ namespace ShaperAddIn
                     case (byte)'p': Arc(F(0), F(1), z, F(2), F(3), true); p += 17; break;
                     case (byte)'q': Arc(F(0), F(1), z, F(2), F(3), false); p += 17; break;
                     case 0xc9:
-                    case 0xcb: p += 9 + BitConverter.ToInt32(b, p + 1); break;
-                    case 0x0f: p += 5 + BitConverter.ToInt32(b, p + 1); break;
+                    case 0xcb: p += Skip(9); break;
+                    case 0x0f: p += Skip(5); break;
                     case 0x10:
                     case 0x11: p++; break;
                     case 0x0b: return o;

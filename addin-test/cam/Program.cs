@@ -42,6 +42,9 @@ Refused("drill off centre", "isn't on a hole's centre", Drill(41), Holes(5 - R),
 Refused("drill missing", "isn't drilled through", null, Holes(5 - R), Outline(R));
 Refused("5 mm into the table", "5.0 mm below", Drill(40), Holes(5 - R, -8), Outline(R));
 try { Cam.Path(new byte[] { 1, 0x7a, 0, 0 }); Is(false, "unknown record refused"); } catch (InvalidDataException) { Is(true, "unknown record refused"); }
+foreach (var len in new[] { -9, 1000 })
+    try { Cam.Path(new byte[] { 1, 0xcb }.Concat(BitConverter.GetBytes(len)).ToArray()); Is(false, $"record length {len} refused"); }
+    catch (InvalidDataException) { Is(true, $"record length {len} refused"); }
 
 Hole(5, 5, 2.5);
 Is(Cam.Check(plate, Drill(40), Holes(5 - R), Outline(R), r) is (null, { Count: 1 }), "a hole smaller than the bit is reported");

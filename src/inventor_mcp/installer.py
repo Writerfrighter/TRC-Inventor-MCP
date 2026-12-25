@@ -257,9 +257,8 @@ def code_settings() -> Path:
 def allow_rules() -> list[str]:
     """Claude Code permission rules for the tools that only look."""
     from .server import READ_ONLY_TOOLS
-    # capture_view only moves the camera. Planning pockets can briefly suppress the old ones and add a sketch.
-    # Planning an auto-assembly can write new part files, some into the CAD library.
-    tools = (READ_ONLY_TOOLS | {"capture_view"}) - {"plan_lightening_pockets", "plan_auto_assembly"}
+    # capture_view only moves the camera.
+    tools = READ_ONLY_TOOLS | {"capture_view"}
     return [f"mcp__{NAME}__{t}" for t in sorted(tools)]
 
 
