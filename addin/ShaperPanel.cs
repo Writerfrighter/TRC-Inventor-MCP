@@ -130,7 +130,7 @@ namespace ShaperAddIn
         // --- library ------------------------------------------------------------------------------
         Control LibraryPage()
         {
-            _query = new Field("Search: SKU, name, type…  (A in the model)");
+            _query = new Field("Search: SKU, name, type…");
             _query.Box.TextChanged += (_, _) => { _searchDelay.Stop(); _searchDelay.Start(); };
             _query.Box.KeyDown += (_, e) => { if (e.KeyCode == Keys.Enter) { e.SuppressKeyPress = true; PlaceCurrent(); } };
             _types = new ChipBar(Types.Select(t => t.Label));
@@ -466,7 +466,10 @@ namespace ShaperAddIn
                 "← →  /  Shift+← →    change a pill / pick one",
                 "Tab, 1-9             another line",
                 "Esc                  close the card",
-                "A                    part search",
+                "Any letter           Inventor's own shortcut",
+                "Ctrl+Shift+G         part search",
+                "Ctrl+Shift+A         auto-assemble",
+                "Ctrl+Shift+B         bolt",
                 "Ctrl+Z               undo the whole insert");
             return StackFill(Theme.Panel, new Padding(12), null,
                 new TextLine("Defaults", false, 8.5f, FontStyle.Bold),

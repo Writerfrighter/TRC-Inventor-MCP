@@ -66,16 +66,16 @@ namespace ShaperAddIn
                 _appEvents = _app.ApplicationEvents;
                 _appEvents.OnActivateDocument += OnDocumentEvent;
                 _appEvents.OnSaveDocument += OnDocumentEvent;
-                _keys = new KeyHook((IntPtr)_app.MainFrameHWND) { OnKey = OnKey };
+                _keys = new KeyHook((IntPtr)_app.MainFrameHWND) { OnKey = _cards.Key };
             });
             Step("ribbon", () =>
             {
                 var tab = Tab(_app.UserInterfaceManager.Ribbons["Assembly"]);
-                Add(tab, "Insert", "Part Search", "Shaper.Search", "library", "Search your CAD library and place a part (A)", OpenSearch);
+                Add(tab, "Insert", "Part Search", "Shaper.Search", "library", "Search your CAD library and place a part (Ctrl+Shift+G)", OpenSearch, "Ctrl+Shift+G");
                 Add(tab, "Insert", "Bolt", "Shaper.Bolt", "bolt", "Bolt a hole or a stack: click the hole edges (Ctrl+Shift+B)", () => OpenCard("bolt"), "Ctrl+Shift+B");
                 Add(tab, "Insert", "Bearing", "Shaper.Bearing", "bearing", "Bearings that fit a hole: click its edge", () => OpenCard("bearing"));
                 Add(tab, "Insert", "Shaft", "Shaper.Shaft", "shaft", "Shafts for two bores: click both bore edges", () => OpenCard("shaft"));
-                Add(tab, "Insert", "Auto", "Shaper.Auto", "auto", "Auto-assemble: bearings, shafts and bolts for every hole stack the plates line up (Shift+A)", () => _cards.OpenAuto());
+                Add(tab, "Insert", "Auto", "Shaper.Auto", "auto", "Auto-assemble: bearings, shafts and bolts for every hole stack the plates line up (Ctrl+Shift+A)", () => _cards.OpenAuto(), "Ctrl+Shift+A");
                 Add(tab, "Tools", "Pockets", "Shaper.Pockets", "pockets", "Lightening pockets for the selected plate", () => ShowPanel(ShaperPanel.Page.Pockets));
                 Add(tab, "Tools", "Calculator", "Shaper.Calc", "belt", "Belt, chain and gear calculator", () => ShowPanel(ShaperPanel.Page.Calculator));
                 Add(tab, "Tools", "Check", "Shaper.Check", "check", "Broken constraints and loose fasteners", () => { ShowPanel(ShaperPanel.Page.Check); _panel.Check(); });
@@ -159,32 +159,6 @@ namespace ShaperAddIn
             if (timing == EventTimingEnum.kBefore && shown) _cards?.Close();
         }
 
-        bool OnKey(Keys key, bool shift)
-        {
-            if (_cards != null && _cards.IsOpen) return _cards.Key(key, shift);
-            if (key == Keys.A && shift && !KeyHook.Ctrl && _core.ActiveAssemblyOrNull() != null && Idle())
-            {
-                _cards.OpenAuto();
-                return true;
-            }
-            if (key == Keys.A && !shift && !KeyHook.Ctrl && _core.ActiveAssemblyOrNull() != null && Idle())
-            {
-                OpenSearch();
-                return true;
-            }
-            return false;
-        }
-
-        bool Idle()
-        {
-            try
-            {
-                string c = _app.CommandManager.ActiveCommand ?? "";
-                return c == "" || c.StartsWith("AppSelect", StringComparison.Ordinal);
-            }
-            catch (Exception) { return false; }
-        }
-
         // --- ribbon -----------------------------------------------------------------------------
         static RibbonTab Tab(Ribbon ribbon)
         {
@@ -218,7 +192,7 @@ namespace ShaperAddIn
                     try { act(); }
                     catch (Exception e) { Say("Error: " + e.Message); Log.Write($"{name}: {e}"); }
                 };
-                if (key != "") Try(() => btn.OverrideShortcut = key);  // taken: rebind in Customize
+                if (key != "") Try(() => { if (!btn.IsShortcutOverridden) btn.OverrideShortcut = key; });  // Inventor keeps it: one changed in Customize stays
                 _buttons.Add(btn);
 
                 string id = "Shaper.Panel." + panelName.Replace(" ", "");

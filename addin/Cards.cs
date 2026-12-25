@@ -1264,6 +1264,8 @@ namespace ShaperAddIn
             }
             if (key >= Keys.D1 && key <= Keys.D9) { SelectLine(key - Keys.D1); return true; }
             if (key >= Keys.NumPad1 && key <= Keys.NumPad9) { SelectLine(key - Keys.NumPad1); return true; }
+            // Inventor ignores its own shortcuts (S, P, M, ...) while the card's command runs: end it, then let the key through
+            if (key >= Keys.A && key <= Keys.Z) Close();
             return false;
         }
 

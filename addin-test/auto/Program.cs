@@ -68,7 +68,7 @@ static class Program
     }
 
 
-    // Demo for Shift+A (usage: AutoTest demo <folder>): front + back plate, 2" apart, saved as
+    // Demo for Ctrl+Shift+A (usage: AutoTest demo <folder>): front + back plate, 2" apart, saved as
     // ShaperDemo.iam. Holes: #10 standoffs (bolt + spacers), 1.125" bearing holes for a 20 DP 30T/48T
     // gear mesh, a two-pulley HTD 5mm 20T/28T belt and a three-pulley GT2 3mm 24/24/36T belt (layout
     // sketch on the front plate), and a NEO mount on the front plate only.

@@ -1611,6 +1611,34 @@ def export_document(app, path: str, document: Optional[str] = None):
     return {"exported": path, "bytes": os.path.getsize(path)}
 
 
+@inventor_tool
+def export_robot(
+    app,
+    target: Literal["blender", "advantagescope"],
+    mechanisms: Optional[list[dict[str, Any]]] = None,
+    name: Optional[str] = None,
+    ftc: bool = True,
+    remove_hidden: bool = True,
+    origin_mm: Optional[list[float]] = None,
+    overwrite: bool = False,
+    document: Optional[str] = None,
+):
+    """Export an assembly for Blender (a .blend with one bone per mechanism, plus a .glb, in Documents\\InventorMCP\\<assembly>) or AdvantageScope (a robot in its assets folder, one component per mechanism). Leaves out parts that can't be seen from outside; the assembly itself isn't changed.
+mechanisms: what moves. Without it nothing is written: you get suggestions (subassemblies and jointed parts that look like they move). Show the user those worth rigging and ask, unless they already said; [] exports it all as one rigid piece. Each is {'name': 'Arm', 'parts': ['Arm_ASM:1', 'Sub:1/Shaft:2']}: a subassembly brings everything in it, and one inside another mechanism's subassembly becomes its child. Optional: 'kind' ('rotational' or 'slider'), 'axis' (a work axis's name, 'x', 'y', 'z' or a direction [x,y,z] in assembly axes), 'point_mm' (a point on the axis, assembly mm), 'limits' ([min, max] degrees or mm from where it is now), 'parent' (another mechanism's name). Without 'axis', the pivot comes from the mechanism's own work axis or its constraints; a direction without 'point_mm' goes through the middle of its parts, which suits wheels and rollers, not arms. Tell the user each pivot_from.
+ftc: false for an FRC robot (AdvantageScope lists a robot only on its own kind of field). origin_mm: the robot's centre on the floor in assembly mm (default: the middle of everything, at the lowest point); give the drivetrain's centre if something sticks out to one side."""
+    from . import robot_export
+
+    doc = require(find_document(app, document), K_ASSEMBLY)
+    was, app.SilentOperation = app.SilentOperation, True  # else a missing file (an old stress result) waits in a dialog
+    try:
+        if mechanisms is None:
+            return {"exported": False, "suggestions": robot_export.suggest_mechanisms(doc),
+                    "next": "Call again with mechanisms (or [] for none)."}
+        return robot_export.export(app, doc, find_occurrence, target, mechanisms, name, ftc, remove_hidden, origin_mm, overwrite)
+    finally:
+        app.SilentOperation = was
+
+
 # ---------------------------------------------------------------------------
 # build docs: thumbnails, subassemblies, exploded views, parts panels
 # (all drawing happens in a hidden scratch assembly closed unsaved)

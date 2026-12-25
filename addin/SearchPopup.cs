@@ -1,4 +1,4 @@
-// Part search by the pointer (the A key): type a SKU, name or type, Enter places it.
+// Part search by the pointer (Ctrl+Shift+G): type a SKU, name or type, Enter places it.
 
 using System;
 using System.Collections.Generic;
@@ -111,16 +111,21 @@ namespace ShaperAddIn
             if (_list.Items.Count > 0) _list.SelectedIndex = 0;
         }
 
-        protected override bool ProcessCmdKey(ref Message msg, Keys keyData)
+        // Not ProcessCmdKey: Inventor's message loop never calls it.
+        protected override void OnKeyDown(KeyEventArgs e)
         {
-            switch (keyData)
+            base.OnKeyDown(e);
+            Action act = e.KeyData switch
             {
-                case Keys.Escape: Hide(); return true;
-                case Keys.Enter: PlaceSelected(); return true;
-                case Keys.Down: Step(1); return true;
-                case Keys.Up: Step(-1); return true;
-            }
-            return base.ProcessCmdKey(ref msg, keyData);
+                Keys.Escape => Hide,
+                Keys.Enter => PlaceSelected,
+                Keys.Down => () => Step(1),
+                Keys.Up => () => Step(-1),
+                _ => null,
+            };
+            if (act == null) return;
+            e.SuppressKeyPress = true;   // before acting: placing a part can run its own message loop
+            act();
         }
 
         void Step(int d)

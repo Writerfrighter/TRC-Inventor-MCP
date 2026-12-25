@@ -30,6 +30,7 @@ Use these first; reach for `run_inventor_script` only when nothing here fits, an
 | Vendor parts, one bolt / bearing / shaft / belt | `search_parts`, `insert_part`, `size_drive`; `check_hardware` afterwards (needs Shaper) |
 | Check | `measure`, `get_physical_properties`, `check_interference`, `capture_view` |
 | Output | `export_parts` (STEP/STL, sheet-metal DXF), `export_document`, `create_drawing` |
+| Rigged for Blender or AdvantageScope | `export_robot`: call it without `mechanisms` for suggestions, ask the user which to rig, then export |
 
 ## Sketch rules
 

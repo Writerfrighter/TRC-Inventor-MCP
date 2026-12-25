@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased
+
+- Ask for your robot in Blender or AdvantageScope: `export_robot`. Arms, slides and wheels come out rigged. Blender gets a `.blend` with one bone per mechanism that only turns or slides the way the real one does; AdvantageScope gets a robot in its assets folder with one component per mechanism. Mechanisms can be subassemblies or parts inside them. Parts nobody can see from outside are left out, which AdvantageScope needs because it draws every copy in full. Materials keep their Inventor names, with a matching finish in Blender.
+- Inventor's own shortcuts work while a Shaper card is open. Clicking a hole opens the card, and until you closed it Inventor ignored `S` (New Sketch), `P`, `M` and the rest. Pressing a letter now closes the card and runs Inventor's shortcut.
+- Shaper no longer takes `A` (Center Point Arc) and `Shift+A`. Part Search is `Ctrl+Shift+G` and auto-assemble is `Ctrl+Shift+A`; Bolt is still `Ctrl+Shift+B`. Change them in Inventor's Customize dialog.
+- Enter, Esc and the arrow keys work in Shaper's Part Search box. Only the mouse did before.
+
 ## 0.8.0 (2026-12-23)
 
 - Lightening pockets: the **Spokes** style is new. Ribs run from hole to hole and meet in pairs at the plate's edge, like the team's hand-pocketed 2026 shooter sideplates. It offers up to 4 looks, can give two paired plates the same ribs (`match_part`, or select both), and its taste can be edited in `ribs.json`. It needs the Shaper add-in; the server's own planner now only does the uniform style.

@@ -1,5 +1,5 @@
 // Keyboard hook on Inventor's UI thread, so the card's keys (Enter, arrows, Tab, 1-9, Esc)
-// and the part-search key work while you're in the model, without the card taking focus.
+// work while you're in the model, without the card taking focus.
 
 using System;
 using System.Collections.Generic;
@@ -38,7 +38,6 @@ namespace ShaperAddIn
         }
 
         public static bool Shift => GetKeyState(0x10) < 0;
-        public static bool Ctrl => GetKeyState(0x11) < 0;
 
         bool InModel()
         {

@@ -1,4 +1,4 @@
-// The MCP server's auto-assembly tools: the plan Shift+A makes, as JSON for the chat, and its insert
+// The MCP server's auto-assembly tools: the plan Ctrl+Shift+A makes, as JSON for the chat, and its insert
 // once the user agreed there. Called through ShaperAutomation on Inventor's thread; errors come back
 // as {"error": ...}, like the pocket tools (McpPockets).
 
