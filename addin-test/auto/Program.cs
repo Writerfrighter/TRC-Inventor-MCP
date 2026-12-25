@@ -1,4 +1,4 @@
-// usage: AutoTest <plate.ipt|gear-test|motor-test> <gap mm> [commit] [kind]   or   AutoTest demo <folder> [commit|preview|rebuild|twin]   or   AutoTest report <assembly>
+// usage: AutoTest <plate.ipt|gear-test|motor-test> <gap mm> [commit] [kind]   or   AutoTest demo <folder> [commit|preview|rebuild|twin]   or   AutoTest shaft <folder>   or   AutoTest report <assembly>
 // Makes an unsaved assembly with the plate twice (the copy moved along the plate's thin axis),
 // prints the hole stacks and the lines the auto-assembler would offer, optionally inserts them,
 // then closes the scratch assembly without saving.
@@ -309,6 +309,31 @@ static class Program
         if (args[0] == "motor-test") args[0] = MotorPlate(app);
         bool demo = args[0] == "demo";
         if (demo) args[0] = Demo(app, args[1], args.Length > 2 && args[2] == "rebuild");
+        if (args[0] == "shaft")   // AutoTest shaft <folder>: cut shafts go to "Hardware" beside the demo assembly, or stay in an old "Shaper Parts"
+        {
+            var sdoc = (AssemblyDocument)app.Documents.Open(Demo(app, args[1], false), true);
+            try
+            {
+                var s = core.FindStacks().First(x => x.Plates().Count == 2 && x.Holes[0].R > 1);   // a bearing bore through both plates
+                Core.TryCircle(s.Holes[0].Low, out var c, out _, out _);
+                foreach (var (len, dir) in new[] { (63.5, "Hardware"), (70.0, "Shaper Parts") })
+                {
+                    string file = core.ShaftFile(Core.Bores.First(b => b.Name == "1/2\" hex"), len, false);
+                    string want = System.IO.Path.Combine(args[1], dir, System.IO.Path.GetFileName(file));
+                    if (dir == "Shaper Parts")
+                    {
+                        System.IO.Directory.CreateDirectory(System.IO.Path.GetDirectoryName(want));
+                        System.IO.File.Copy(file, want, true);
+                    }
+                    core.CommitShaft(file, c, s.N, s.Holes[0].Low, out var placed);
+                    string at = ((Document)placed.Definition.Document).FullFileName;
+                    Check(string.Equals(at, want, StringComparison.OrdinalIgnoreCase) && core.IsHardware(at), $"{len} mm shaft is in {at}");
+                }
+                Check(!core.IsHardware(System.IO.Path.Combine(args[1], "Hardware", "Shooter", "Side Plate.ipt")), "a plate in a folder under Hardware is still a plate");
+            }
+            finally { sdoc.Close(true); }
+            return System.Environment.ExitCode;
+        }
         if (args[0] == "pill")   // AutoTest pill <assembly>: open auto, change the Shafts group's first shared pill twice, time it
         {
             var pdoc = (AssemblyDocument)app.Documents.Open(args[1], true);
@@ -382,7 +407,7 @@ static class Program
             if (!demo && args[0].EndsWith(".iam", StringComparison.OrdinalIgnoreCase))
             {   // AutoTest <assembly.iam> - [commit]: its own parts (plates etc.), where they are, without its
                 // library and Content Center hardware, in this scratch assembly, for Shaper to put the hardware back
-                // (inserting into the real one would write "Shaper Parts" into the team's repo)
+                // (inserting into the real one would write a "Hardware" folder into the team's repo)
                 bool wasOpen = app.Documents.Cast<Document>().Any(d => string.Equals(d.FullFileName, args[0], StringComparison.OrdinalIgnoreCase));
                 app.SilentOperation = true;   // no Resolve Link or migration dialogs: they'd wait for a click
                 AssemblyDocument src;
@@ -394,7 +419,7 @@ static class Program
                     string f;
                     try { if (so.Suppressed) continue; f = ((Document)so.Definition.Document).FullFileName; }
                     catch (Exception) { missing++; continue; }   // a part Inventor can't find
-                    if (System.Text.RegularExpressions.Regex.IsMatch(f, @"\\CADLibrary\\|Content Center|\\Shaper Parts\\|\\Shaper\\generated\\", System.Text.RegularExpressions.RegexOptions.IgnoreCase))
+                    if (System.Text.RegularExpressions.Regex.IsMatch(f, @"\\CADLibrary\\|Content Center|\\(Shaper Parts|Hardware)\\[^\\]+$|\\Shaper\\generated\\", System.Text.RegularExpressions.RegexOptions.IgnoreCase))
                     { hardware++; continue; }
                     def.Occurrences.Add(f, so.Transformation);
                     copied++;
