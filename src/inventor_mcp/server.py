@@ -1417,12 +1417,16 @@ def plan_lightening_pockets(
     match_part: Optional[str] = None,
     look: int = 1,
     openness: Optional[float] = None,
+    stiffness: Optional[dict[str, Any]] = None,
 ):
-    """Plan lightening pockets for a flat plate and return a preview image plus stats (mass saved, pocket count). Changes nothing. part: part name/path, or occurrence in the active assembly ('Turret_Plate:1'). style 'uniform' (default): an even triangular truss with constant-width webs; pockets that hit a hole's keep-out are trimmed with a straight edge, so every hole sits in a solid pad. style 'spokes': ribs run from hole to hole and meet in pairs at the plate's edge, like the team's hand-pocketed 2026 shooter sideplates; picked for looks, takes a few seconds, needs the Shaper add-in. Only for 'spokes': look picks one of up to 4 different layouts (1 = best; looks_available in the result), match_part is a second plate (e.g. the other sideplate, mirrored or not) that gets the same ribs in the same plan, openness runs from 0 (tight zigzag) to 1 (few large pockets), by default set by the plate's width. Only for 'uniform': cell_sizes_mm, and truss_angle_deg to pin the truss rotation (0 = triangles with a horizontal edge, 30 = pointing sideways). Sizes left out use the style's own: uniform web 6, edge 6, holes 8, corner radius 3.2 (suits a 1/4" bit), min width 12, min area 200; spokes web 7.62, edge 5.08, holes 5.08, corner radius 2.2 (needs a bit of 4 mm or less), min width 5, min area 30. Large openings (e.g. bearing tracks) get large_opening_margin_mm. Corners become real Inventor fillets. Apply with apply_lightening_pockets(plan_id)."""
+    """Plan lightening pockets for a flat plate and return a preview image plus stats (mass saved, pocket count). Changes nothing. part: part name/path, or occurrence in the active assembly ('Turret_Plate:1'). style 'uniform' (default): an even triangular truss with constant-width webs; pockets that hit a hole's keep-out are trimmed with a straight edge, so every hole sits in a solid pad. style 'spokes': ribs run from hole to hole and meet in pairs at the plate's edge, like the team's hand-pocketed 2026 shooter sideplates; picked for looks, takes a few seconds, needs the Shaper add-in. Only for 'spokes': look picks one of up to 4 different layouts (1 = best; looks_available in the result), match_part is a second plate (e.g. the other sideplate, mirrored or not) that gets the same ribs in the same plan, openness runs from 0 (tight zigzag) to 1 (few large pockets), by default set by the plate's width. Only for 'uniform': cell_sizes_mm, and truss_angle_deg to pin the truss rotation (0 = triangles with a horizontal edge, 30 = pointing sideways). Sizes left out use the style's own: uniform web 6, edge 6, holes 8, corner radius 3.2 (suits a 1/4" bit), min width 12, min area 200; spokes web 7.62, edge 5.08, holes 5.08, corner radius 2.2 (needs a bit of 4 mm or less), min width 5, min area 30. Large openings (e.g. bearing tracks) get large_opening_margin_mm. Corners become real Inventor fillets. Only for 'uniform', off by default: stiffness ({} for the defaults) also estimates how far the plate deflects at its mounting holes (holes smaller than 5000 mm^2) in a Monte Carlo load run, for the best few layouts and the plain plate: mean, p95 and worst deflection of the loaded hole, and with limit_mm the chance of going past it. Keys: load_n (50), load_sd (0.3, fraction of load_n), direction ('any', 'normal' or 'in_plane'), load_holes and support_holes (indices into mounting_holes in the result; default all, a hole is never held while it is loaded), limit_mm, max_exceed (0.05: with limit_mm, the pick is the best layout that goes past it in at most this share of cases), E_mpa (68900), thickness_tol_mm (0.13), web_tol_mm (0.1), samples (2000), element_mm (2.5), finalists (6). Takes 10-60 s and always runs in this server, not Shaper. Apply with apply_lightening_pockets(plan_id)."""
     from . import pocketing
 
     doc = resolve_document(app, part, (K_PART,))
-    auto = _shaper(app) if doc.FullFileName else None   # the add-in opens parts by path
+    if stiffness is not None and style != "uniform":
+        raise InventorError("The stiffness check only works with style 'uniform' for now.")
+    # the add-in opens parts by path; the stiffness check is only in the Python planner so far
+    auto = _shaper(app) if doc.FullFileName and stiffness is None else None
     opts = {
         "web_mm": web_mm, "edge_margin_mm": edge_margin_mm, "hole_margin_mm": hole_margin_mm,
         "large_opening_margin_mm": large_opening_margin_mm, "corner_radius_mm": corner_radius_mm,
@@ -1449,7 +1453,23 @@ def plan_lightening_pockets(
              "cell_sizes": list(cell_sizes_mm) if cell_sizes_mm else None,
              "angles": [truss_angle_deg] if truss_angle_deg is not None else None}
     settings = pocketing.PocketSettings(opening_margin=large_opening_margin_mm, **{k: v for k, v in given.items() if v is not None})
-    r = pocketing.plan(app, doc, settings)
+    st = None
+    if stiffness is not None:
+        names = {"load_n": "load", "load_sd": "load_sd", "direction": "direction", "load_holes": "load_holes",
+                 "support_holes": "support_holes", "limit_mm": "limit", "max_exceed": "max_exceed", "E_mpa": "E",
+                 "thickness_tol_mm": "thickness_tol", "web_tol_mm": "web_tol", "samples": "samples",
+                 "element_mm": "element", "finalists": "finalists"}
+        if bad := sorted(set(stiffness) - set(names)):
+            raise InventorError(f"Unknown stiffness keys {bad}; use {sorted(names)}.")
+        if stiffness.get("direction", "any") not in ("any", "normal", "in_plane"):
+            raise InventorError("stiffness direction must be 'any', 'normal' or 'in_plane'.")
+        st = pocketing.StiffnessSettings(**{names[k]: v for k, v in stiffness.items()})
+    try:
+        r = pocketing.plan(app, doc, settings, stiffness=st)
+    except ValueError as exc:   # stiffness check can't run on this plate (e.g. one mounting hole)
+        if st is None:
+            raise
+        raise InventorError(str(exc)) from exc
     return [json.dumps(r["stats"], indent=1), Image(data=r["png"], format="png")]
 
 

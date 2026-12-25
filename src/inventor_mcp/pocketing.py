@@ -35,7 +35,7 @@ import io
 import math
 import time
 import uuid
-from dataclasses import asdict, dataclass, field
+from dataclasses import asdict, dataclass, field, replace
 from typing import Any, Optional
 
 from functools import lru_cache
@@ -482,10 +482,12 @@ def _mirror_pockets(pockets, axis, center, region, small, s: PocketSettings):
 
 
 def make_layout(outer, holes, s: PocketSettings, symmetry_weight: float = 0.6, finalists: int = 16,
-                outer_arcs=()):
+                outer_arcs=(), stiffness=None):
     """Search lattice size/rotation/offset. Candidates are scored on removed area; the
     best few are re-ranked to favour layouts that share the plate's own mirror symmetry.
-    On a symmetric plate each candidate is mirrored before scoring (see _candidate)."""
+    On a symmetric plate each candidate is mirrored before scoring (see _candidate).
+    With stiffness (StiffnessSettings), the best few also get a deflection check, which can
+    change the pick (see _pick_for_stiffness)."""
     require_shapely()
     base_region, circles, small = keepouts(outer, holes, s)
     axes, mcenter = _mirror_axes(outer, holes)
@@ -520,6 +522,10 @@ def make_layout(outer, holes, s: PocketSettings, symmetry_weight: float = 0.6, f
         d["symmetry"] = _symmetry(d["pockets"], axes, mcenter)
         d["final"] = d["score"] * ((1 - symmetry_weight) + symmetry_weight * d["symmetry"])
     best = max(top, key=lambda d: d["final"])
+    report = None
+    if stiffness is not None:
+        best, report = _pick_for_stiffness(outer, holes, s, stiffness, top)
+    best["stiffness"] = report
     best["params"]["symmetry"] = round(best["symmetry"], 3)
     best["params"]["plate_mirror_axes"] = axes
     best["circles"] = circles
@@ -531,6 +537,288 @@ def make_layout(outer, holes, s: PocketSettings, symmetry_weight: float = 0.6, f
     best["small_keepouts"] = small
     best["region"] = base_region
     return best
+
+
+# =============================================================================
+# stiffness (optional): how far a pocketed plate deflects, and the odds it bends too far
+# =============================================================================
+# Off unless a StiffnessSettings is passed to make_layout/plan; the default plan is unchanged.
+#
+# Model: the plate (outer minus holes minus pockets) on a square grid. Out of plane: ACM
+# Kirchhoff plate rectangles; in plane: bilinear plane-stress quads. A flat plate keeps the
+# two apart, so each is its own linear system. Each element's stiffness is scaled by the
+# fraction of it that is metal (void = 1e-6), so a web a fraction of an element wider shows.
+# Mounting holes (smaller than opening_area) act as rigid rings, like a bolt in them: the
+# plate is condensed to 3 dof per hole (u, v, w) with one solve, and every load case after
+# that is a tiny system. A load case loads one hole and holds the support holes.
+# It can't capture: shear and torsion of webs about as wide as the plate is thick (thin-plate
+# theory), bolt slip or bearing (holes are rigid rings), buckling or anything nonlinear, stress,
+# and it runs stiff in plane for narrow webs (bilinear quads). Trust it to rank layouts more
+# than for the last 20% of an absolute number.
+
+
+@dataclass
+class StiffnessSettings:
+    """Stiffness check and Monte Carlo load run. Units: mm, N, MPa."""
+    thickness: Optional[float] = None     # plate thickness; plan() reads it from the part
+    E: float = 68900.0                    # Young's modulus (6061-T6)
+    nu: float = 0.33
+    load: float = 50.0                    # mean load at a mounting hole (N)
+    load_sd: float = 0.3                  # spread of the load, as a fraction of `load`
+    direction: str = "any"                # "any", "normal" (through the plate) or "in_plane"
+    load_holes: Optional[list] = None     # indices into stiffness["mounting_holes"]; default all
+    support_holes: Optional[list] = None  # held holes; default all. The loaded hole is never held.
+    thickness_tol: float = 0.13           # stock thickness +- (uniform); 0.005" on 1/4" plate
+    web_tol: float = 0.1                  # machined web and margin width +- (uniform)
+    limit: Optional[float] = None         # deflection limit at the loaded hole (mm)
+    max_exceed: float = 0.05              # with a limit: highest acceptable chance of passing it
+    samples: int = 2000
+    element: float = 2.5                  # grid size (mm); webs want ~2 elements across
+    finalists: int = 6                    # how many of the top layouts get checked
+    seed: int = 0
+
+
+_CORNERS = ((0, 0), (1, 0), (1, 1), (0, 1))   # element nodes (di, dj), counter-clockwise
+
+
+@lru_cache(maxsize=8)
+def _plate_ke(h, E, nu, t):
+    """Stiffness of one h x h element: ACM plate (w, dw/dx, dw/dy per node) and plane stress (u, v)."""
+    pw = ((0, 0), (1, 0), (0, 1), (2, 0), (1, 1), (0, 2), (3, 0), (2, 1), (1, 2), (0, 3), (3, 1), (1, 3))
+
+    def mono(x, y, dx, dy):   # d^dx/dx d^dy/dy of each ACM monomial x^a y^b
+        return [0.0 if a < dx or b < dy else
+                math.prod(range(a - dx + 1, a + 1)) * math.prod(range(b - dy + 1, b + 1)) * x ** (a - dx) * y ** (b - dy)
+                for a, b in pw]
+
+    Ci = np.linalg.inv(np.array([mono(di * h, dj * h, *d) for di, dj in _CORNERS for d in ((0, 0), (1, 0), (0, 1))]))
+    iso = np.array([[1, nu, 0], [nu, 1, 0], [0, 0, (1 - nu) / 2]])
+    Db = E * t ** 3 / (12 * (1 - nu ** 2)) * iso
+    Dm = E * t / (1 - nu ** 2) * iso
+    kb = np.zeros((12, 12))
+    g3, w3 = (-math.sqrt(0.6), 0.0, math.sqrt(0.6)), (5 / 9, 8 / 9, 5 / 9)
+    for xi, wi in zip(g3, w3):
+        for eta, wj in zip(g3, w3):
+            x, y = (xi + 1) * h / 2, (eta + 1) * h / 2
+            B = np.array([mono(x, y, 2, 0), mono(x, y, 0, 2), [2 * v for v in mono(x, y, 1, 1)]]) @ Ci
+            kb += wi * wj * (h / 2) ** 2 * B.T @ Db @ B
+    km = np.zeros((8, 8))
+    g2 = 1 / math.sqrt(3)
+    for xi in (-g2, g2):
+        for eta in (-g2, g2):
+            B = np.zeros((3, 8))
+            for a, (di, dj) in enumerate(_CORNERS):
+                xa, ya = 2 * di - 1, 2 * dj - 1
+                dx, dy = xa * (1 + ya * eta) / (2 * h), ya * (1 + xa * xi) / (2 * h)
+                B[0, 2 * a], B[1, 2 * a + 1], B[2, 2 * a], B[2, 2 * a + 1] = dx, dy, dy, dx
+            km += (h / 2) ** 2 * B.T @ Dm @ B
+    return kb, km
+
+
+def _grid_solve(frac, ke, dof, fixed, presc, loads):
+    """K u = f on a grid of square elements. frac: (ny, nx) metal fraction per element, row j at
+    y = j*h. Nodes are numbered row by row, so K is block-tridiagonal with one block per row of
+    nodes, and block elimination solves it without scipy. fixed: (nnodes*dof,) bool, held at
+    presc (ndof, m); loads (ndof, m). Returns (u, K u - loads): displacements and reactions."""
+    ny, nx = frac.shape
+    n = (nx + 1) * dof
+    m = loads.shape[1]
+    J, I = np.divmod(np.arange(ny * nx), nx)
+    f = np.maximum(frac.ravel(), 1e-6)
+    loc = [(dj, di * dof + d) for di, dj in _CORNERS for d in range(dof)]   # local dof -> (row step, offset in row)
+    edofs = np.stack([(J + dj) * n + I * dof + o for dj, o in loc], 1)       # (ne, 4*dof) global dofs
+    # diagonal blocks (same node row) first, then row j+1 against row j (its transpose is implied)
+    idx, val = [], []
+    for p, (djp, op) in enumerate(loc):
+        for q, (djq, oq) in enumerate(loc):
+            if djp == djq or djp == 1:
+                base = (J + djp) * n * n if djp == djq else ((ny + 1) + J) * n * n
+                idx.append(base + (I * dof + op) * n + I * dof + oq)
+                val.append(f * ke[p, q])
+    K = np.bincount(np.concatenate(idx), np.concatenate(val), (2 * ny + 1) * n * n).reshape(2 * ny + 1, n, n)
+    D, L = K[:ny + 1], K[ny + 1:]
+
+    def apply(u):   # K u, element by element (the blocks get edited below)
+        out = np.zeros((len(fixed), u.shape[1]))
+        np.add.at(out, edofs.ravel(), (np.einsum("pq,eqm->epm", ke, u[edofs]) * f[:, None, None]).reshape(-1, u.shape[1]))
+        return out
+
+    held = np.where(fixed[:, None], presc, 0.0)
+    b = loads - apply(held)
+    b[fixed] = presc[fixed]
+    fx = fixed.reshape(ny + 1, n)
+    for j in range(ny + 1):            # held dofs: their rows/columns become identity
+        D[j][fx[j], :] = 0
+        D[j][:, fx[j]] = 0
+        D[j][fx[j], fx[j]] = 1
+        if j < ny:
+            L[j][fx[j + 1], :] = 0
+            L[j][:, fx[j]] = 0
+    b = b.reshape(ny + 1, n, m)
+    G, z = [], []
+    for j in range(ny + 1):
+        Dp = D[j] - L[j - 1] @ G[-1] if j else D[0]
+        rhs = b[j] - L[j - 1] @ z[-1] if j else b[0]
+        sol = np.linalg.solve(Dp, np.hstack([L[j].T, rhs]) if j < ny else rhs)
+        if j < ny:
+            G.append(sol[:, :n])
+        z.append(sol[:, -m:])
+    x = [z[-1]]
+    for j in range(ny - 1, -1, -1):
+        x.append(z[j] - G[j] @ x[-1])
+    u = np.concatenate(x[::-1])
+    return u, apply(u) - loads
+
+
+def _metal_fraction(solid, x0, y0, h, nx, ny):
+    """Fraction of each grid element that is metal: exact on the boundary, 0/1 elsewhere."""
+    X, Y = np.meshgrid(x0 + (np.arange(nx) + 0.5) * h, y0 + (np.arange(ny) + 0.5) * h)
+    shapely.prepare(solid)
+    frac = shapely.contains_xy(solid, X, Y).astype(float)
+    near = shapely.distance(solid.boundary, shapely.points(X, Y)) < h * 0.7072
+    boxes = shapely.box(X[near] - h / 2, Y[near] - h / 2, X[near] + h / 2, Y[near] + h / 2)
+    frac[near] = shapely.area(shapely.intersection(boxes, solid)) / (h * h)
+    return frac
+
+
+def _hole_compliance(outer, holes, pockets, st: StiffnessSettings, t):
+    """Per mounting hole: how far it moves (u, v, w) per newton of (Fx, Fy, Fz) on it, with the
+    support holes held: membrane (nh, 2, 2) and bending (nh,) compliances, mm/N."""
+    h = st.element
+    minx, miny, maxx, maxy = outer.bounds
+    swap = maxx - minx > maxy - miny           # blocks run along the short side (smaller, faster)
+    if swap:
+        flip = lambda g: affinity.affine_transform(g, [0, 1, 1, 0, 0, 0])   # noqa: E731
+        outer, holes, pockets = flip(outer), [flip(g) for g in holes], [flip(g) for g in pockets]
+        minx, miny, maxx, maxy = outer.bounds
+    nx, ny = math.ceil((maxx - minx) / h), math.ceil((maxy - miny) / h)
+    solid = outer.difference(unary_union(list(holes) + list(pockets)))
+    frac = _metal_fraction(solid, minx, miny, h, nx, ny)
+    # rim nodes: touch metal and lie within one element of the hole
+    pad = np.pad(frac, 1)
+    touch = (np.maximum(np.maximum(pad[:-1, :-1], pad[:-1, 1:]), np.maximum(pad[1:, :-1], pad[1:, 1:])) > 0).ravel()
+    NX, NY = np.meshgrid(minx + np.arange(nx + 1) * h, miny + np.arange(ny + 1) * h)
+    X, Y = NX.ravel(), NY.ravel()
+    owner = np.full(len(X), -1)
+    for k, hole in enumerate(holes):
+        x0, y0, x1, y1 = hole.bounds
+        near = np.flatnonzero((owner < 0) & touch & (X >= x0 - h) & (X <= x1 + h) & (Y >= y0 - h) & (Y <= y1 + h))
+        owner[near[shapely.distance(hole, shapely.points(X[near], Y[near])) <= h]] = k
+    nh, N = len(holes), len(X)
+    kb, km = _plate_ke(h, st.E, st.nu, t)
+    S = {}
+    for name, ke, dof, comps in (("m", km, 2, (0, 1)), ("b", kb, 3, (0,))):
+        fixed = np.zeros((N, dof), bool)
+        fixed[owner >= 0, :len(comps)] = True
+        presc = np.zeros((N, dof, nh * len(comps)))
+        for k in range(nh):
+            for ci, c in enumerate(comps):
+                presc[owner == k, c, k * len(comps) + ci] = 1.0
+        _, r = _grid_solve(frac, ke, dof, fixed.ravel(), presc.reshape(N * dof, -1), np.zeros((N * dof, presc.shape[2])))
+        r = r.reshape(N, dof, -1)
+        S[name] = np.array([[r[owner == k2, c2, col].sum() for col in range(presc.shape[2])]
+                            for k2 in range(nh) for c2 in comps])
+    sup = set(range(nh) if st.support_holes is None else st.support_holes)
+    Cm, Cb = np.zeros((nh, 2, 2)), np.zeros(nh)
+    for k in range(nh):
+        free = [i for i in range(nh) if i == k or i not in sup]
+        if len(free) == nh:
+            raise ValueError("Hold at least one hole other than the loaded one (support_holes).")
+        im = [2 * i + c for i in free for c in (0, 1)]
+        pos = free.index(k)
+        Cm[k] = np.linalg.inv(S["m"][np.ix_(im, im)])[2 * pos:2 * pos + 2, 2 * pos:2 * pos + 2]
+        Cb[k] = np.linalg.inv(S["b"][np.ix_(free, free)])[pos, pos]
+    if swap:
+        Cm = Cm[:, ::-1, ::-1]
+    return Cm, Cb
+
+
+def _deflection_stats(levels, st: StiffnessSettings, t0, load_idx):
+    """Monte Carlo over load, direction, hole, plate thickness and web width. levels: compliances
+    at web change -web_tol, 0, +web_tol (or one level). Deflection = how far the loaded hole moves."""
+    rng = np.random.default_rng(st.seed)
+    n = st.samples
+    k = rng.choice(load_idx, n)
+    mag = np.abs(rng.normal(st.load, st.load_sd * st.load, n))
+    if st.direction == "normal":
+        d = np.zeros((n, 3))
+        d[:, 2] = 1.0
+    elif st.direction == "in_plane":
+        a = rng.uniform(0, 2 * math.pi, n)
+        d = np.stack([np.cos(a), np.sin(a), np.zeros(n)], 1)
+    else:
+        d = rng.normal(size=(n, 3))
+        d /= np.linalg.norm(d, axis=1, keepdims=True)
+    F = d * mag[:, None]
+    t = t0 + rng.uniform(-st.thickness_tol, st.thickness_tol, n)
+    dw = rng.uniform(-st.web_tol, st.web_tol, n) if len(levels) == 3 else np.zeros(n)
+    s = dw / st.web_tol if st.web_tol else dw        # -1 .. 1 across the three levels
+    lo, hi = np.where(s < 0, 0, 1), np.where(s < 0, 1, 2)
+    wgt = np.where(s < 0, s + 1, s)
+    Cm = np.array([lv[0] for lv in levels])          # (nl, nh, 2, 2)
+    Cb = np.array([lv[1] for lv in levels])          # (nl, nh)
+    if len(levels) == 1:
+        lo = hi = np.zeros(n, int)
+    cm = Cm[lo, k] * (1 - wgt)[:, None, None] + Cm[hi, k] * wgt[:, None, None]
+    cb = Cb[lo, k] * (1 - wgt) + Cb[hi, k] * wgt
+    uv = np.einsum("nij,nj->ni", cm, F[:, :2]) * (t0 / t)[:, None]
+    w = cb * F[:, 2] * (t0 / t) ** 3
+    defl = np.sqrt((uv ** 2).sum(1) + w ** 2)
+    out = {"mean_mm": round(float(defl.mean()), 4), "worst_mm": round(float(defl.max()), 4),
+           "p95_mm": round(float(np.percentile(defl, 95)), 4)}
+    if st.limit is not None:
+        out["p_exceed"] = round(float((defl > st.limit).mean()), 4)
+    return out
+
+
+def _pick_for_stiffness(outer, holes, s: PocketSettings, st: StiffnessSettings, top):
+    """Check the best few layouts by the usual score. With a limit, pick the best-scoring one whose
+    chance of passing it is at most max_exceed, else the one least likely to; without a limit the
+    pick is unchanged and the numbers are there to compare."""
+    checked = sorted(top, key=lambda d: -d["final"])[:max(1, st.finalists)]
+    rows = []
+    for d in checked:
+        d["_stiff"] = check_stiffness(outer, holes, d["pockets"], s, st)
+        rows.append({**{k: d["params"][k] for k in ("cell_side", "angle", "offset")},
+                     "removed_mm2": round(d["area"], 1), **d["_stiff"]})
+    plain = check_stiffness(outer, holes, [], s, st)
+    if st.limit is None:
+        pick, note = checked[0], "No deflection limit given, so the usual layout is picked; compare the numbers."
+    else:
+        ok = [d for d in checked if d["_stiff"]["p_exceed"] <= st.max_exceed]
+        if ok:
+            pick, note = ok[0], f"Best-scoring layout that goes past {st.limit} mm in at most {st.max_exceed:.0%} of load cases."
+        else:
+            pick = min(checked, key=lambda d: (d["_stiff"]["p_exceed"], d["_stiff"]["mean_mm"]))
+            note = (f"No checked layout stays under {st.limit} mm often enough (the plain plate goes past it in "
+                    f"{plain['p_exceed']:.0%} of cases); picked the one least likely to.")
+    if st.support_holes is None:
+        note += (" Every other mounting hole was held, which makes most plates look very stiff: set support_holes"
+                 " to the holes that bolt to the robot and load_holes to where the load comes in.")
+    mount = [g for g in holes if g.area < s.opening_area]
+    report = {"note": note, "picked": checked.index(pick), "layouts": rows, "plain_plate": plain,
+              "mounting_holes": [[round(g.centroid.x, 1), round(g.centroid.y, 1)] for g in mount],
+              "settings": asdict(st)}
+    return pick, report
+
+
+def check_stiffness(outer, holes, pockets, s: PocketSettings, st: StiffnessSettings) -> dict[str, Any]:
+    """Deflection statistics for one layout (pockets=[] for the plain plate)."""
+    mount = [g for g in holes if g.area < s.opening_area]
+    if len(mount) < 2:
+        raise ValueError("The stiffness check needs at least two mounting holes (one loaded, one held).")
+    if st.thickness is None:
+        raise ValueError("StiffnessSettings.thickness is not set.")
+    load_idx = list(range(len(mount))) if st.load_holes is None else list(st.load_holes)
+    if any(not 0 <= i < len(mount) for i in load_idx + list(st.support_holes or [])) or not load_idx:
+        raise ValueError(f"load_holes and support_holes are indices 0..{len(mount) - 1} into mounting_holes.")
+    big = [g for g in holes if g.area >= s.opening_area]     # free edges, not mounting points
+    deltas = (-st.web_tol, 0.0, st.web_tol) if pockets and st.web_tol else (0.0,)
+    # a web wider by dw means every pocket edge moves in by dw/2
+    plate = outer.difference(unary_union(big)) if big else outer
+    levels = [_hole_compliance(plate, mount, [p.buffer(-dw / 2, join_style="mitre") if dw else p for p in pockets],
+                               st, st.thickness) for dw in deltas]
+    return _deflection_stats(levels, st, st.thickness, load_idx)
 
 
 # ---------------------------------------------------------------- outline -> entities
@@ -1017,10 +1305,13 @@ def doc_key(doc) -> str:
     return doc.FullFileName or doc.DisplayName
 
 
-def plan(app, doc, settings: PocketSettings) -> dict[str, Any]:
+def plan(app, doc, settings: PocketSettings, stiffness: Optional[StiffnessSettings] = None) -> dict[str, Any]:
     t0 = time.time()
     geo = read_plate(app, doc)
-    layout = make_layout(geo["outer"], geo["holes"], settings, outer_arcs=geo.get("outer_arcs", ()))
+    if stiffness is not None and stiffness.thickness is None:
+        stiffness = replace(stiffness, thickness=geo["thickness_mm"])
+    layout = make_layout(geo["outer"], geo["holes"], settings, outer_arcs=geo.get("outer_arcs", ()),
+                         stiffness=stiffness)
     removed_mm2 = layout["area"]
     est_g = removed_mm2 * geo["thickness_mm"] / 1000.0 * geo["density_g_cm3"]
     corners = fallbacks = kept = 0
@@ -1046,6 +1337,11 @@ def plan(app, doc, settings: PocketSettings) -> dict[str, Any]:
         "settings": asdict(settings),
         "planning_seconds": round(time.time() - t0, 1),
     }
+    if layout["stiffness"]:
+        sr = layout["stiffness"]
+        for row in sr["layouts"]:
+            row["mass_after_g"] = round(unpocketed_g - row["removed_mm2"] * geo["thickness_mm"] / 1000.0 * geo["density_g_cm3"], 1)
+        stats["stiffness"] = sr
     if geo["skipped"]:
         stats["warning"] = f"Outline had curves I can't read ({geo['skipped']}); keep-outs around them may be approximate."
     if fallbacks:
