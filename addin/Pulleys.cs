@@ -5,7 +5,7 @@
 // are generated. Generated pulleys have the exact pitch and outside diameter (OD = teeth *
 // pitch / pi - 2 * pitch line offset) and approximate round-bottomed grooves; the belt is a
 // plain ring on the pulley ODs. Generated parts are kept in %LOCALAPPDATA%\Shaper\generated
-// and copied next to the assembly (in "Shaper Parts") when inserted, so teammates get them.
+// and copied next to the assembly (in "Hardware") when inserted, so teammates get them.
 
 using System;
 using System.Collections.Generic;
@@ -607,13 +607,17 @@ namespace ShaperAddIn
             return Items(a).Concat(Items(b)).Append((belt.Path, belt.M)).ToList();
         }
 
-        // Generated parts go next to the assembly ("Shaper Parts"), so the assembly can find them
+        const string PartsDir = "Hardware", OldPartsDir = "Shaper Parts";   // its name up to 0.8.0
+
+        // Generated parts go next to the assembly ("Hardware"), so the assembly can find them
         // on every computer; without a saved assembly they stay in the generated folder.
         string Keep(AssemblyDocument doc, string path)
         {
             if (!path.StartsWith(GeneratedDir, StringComparison.OrdinalIgnoreCase) || string.IsNullOrEmpty(((Document)doc).FullFileName)) return path;
-            string dir = IOPath.Combine(IOPath.GetDirectoryName(((Document)doc).FullFileName), "Shaper Parts");
-            string dest = IOPath.Combine(dir, IOPath.GetFileName(path));
+            string home = IOPath.GetDirectoryName(((Document)doc).FullFileName), name = IOPath.GetFileName(path);
+            string old = IOPath.Combine(home, OldPartsDir, name);
+            if (IOFile.Exists(old)) return old;   // a second copy would clash: projects use unique file names
+            string dir = IOPath.Combine(home, PartsDir), dest = IOPath.Combine(dir, name);
             if (!IOFile.Exists(dest))
             {
                 IODir.CreateDirectory(dir);

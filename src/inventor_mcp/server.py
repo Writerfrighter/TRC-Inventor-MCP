@@ -378,7 +378,7 @@ def find_document(app: Any, document: Optional[str]) -> Any:
     for test in tests:
         hits = [d for d in docs if test(d)]
         if hits:
-            if len(hits) > 1 and hits[0] not in visible:
+            if len(hits) > 1 and (hits[0] not in visible or hits[1] in visible):  # docs lists visible first
                 raise InventorError(
                     f"'{document}' matches several documents: " + ", ".join(d.FullFileName or d.DisplayName for d in hits)
                 )
@@ -1400,7 +1400,7 @@ def _plan_in_shaper(auto, doc, opts: dict):
     return [json.dumps(stats, indent=1), Image(data=png, format="png")]
 
 
-@inventor_tool(retry=True, read_only=True)
+@inventor_tool
 def plan_lightening_pockets(
     app,
     part: str,
@@ -1542,9 +1542,9 @@ def _shaper_call(app, entry: str, *args):
     return _shaper_json(answer(*args) if callable(answer) else answer)
 
 
-# read_only: the assembly isn't touched. Previews can still write new part files (a cut shaft, a Content
-# Center screw), so `inventor-mcp install` doesn't pre-allow it (installer.allow_rules).
-@inventor_tool(retry=True, read_only=True)
+# Not read_only: the assembly isn't touched, but previews can write new part files (a cut shaft, a Content
+# Center screw), some into the CAD library.
+@inventor_tool(retry=True)
 def plan_auto_assembly(app, tapped_standoffs: bool = False):
     """Work out the bearings, shafts, bolts, spacers, belts, gears and motors that belong in the active assembly's lined-up holes, pitch circles and motor mounts (needs the Shaper add-in). Inserts nothing and leaves the assembly unchanged; it may create part files the plan needs, such as a shaft cut to length. Returns a plan_id and one line per insert: index, kind, title, note, used_by_default, parts (how many it adds) and error (why it can't be made). ALWAYS show the user the plan first: what would go in, what doesn't fit and why, and any ⚠ in the notes. Then wait for their OK before calling apply_auto_assembly; never apply in the same turn as planning. Only the newest plan can be applied.
 Screws go straight into holes that are already tapped (a tapped Hole feature, or a plain hole at the tap drill size of the screw through the other plate), with no nut. tapped_standoffs=True: where two plates have a gap between them, use a standoff tapped at both ends and a screw from outside each plate, instead of a through bolt, nut and spacer; pass it when the user wants tapped connections or fewer nuts. Plates that touch are still bolted unless one is tapped: add_holes(tapped=...) does that, but it changes the part everywhere it's used, so ask first."""
@@ -1554,7 +1554,7 @@ Screws go straight into holes that are already tapped (a tapped Hole feature, or
 # destructive isn't quite true (it only adds), but it keeps clients asking: nothing goes in without the user's OK
 @inventor_tool(destructive=True)
 def apply_auto_assembly(app, plan_id: str, lines: Optional[list[int]] = None):
-    """Insert a plan from plan_auto_assembly into the active assembly, as one undo step. Call this only after the user has seen that plan and agreed to it. lines: the line indexes to insert, when the user wants only some (default: every line with used_by_default). Lines can depend on each other: motor screws go with their motor, and shaft spacers leave room for the planned pulleys and gears. Refused if the assembly changed since planning, another one is active, or the plan was already applied: plan again and show the user the new plan. Closes Shaper's card if it's open. Returns what was inserted, what failed and why, what was left out, and overlaps; tell the user about all of them. Does not save the assembly; generated parts are copied to a 'Shaper Parts' folder beside it."""
+    """Insert a plan from plan_auto_assembly into the active assembly, as one undo step. Call this only after the user has seen that plan and agreed to it. lines: the line indexes to insert, when the user wants only some (default: every line with used_by_default). Lines can depend on each other: motor screws go with their motor, and shaft spacers leave room for the planned pulleys and gears. Refused if the assembly changed since planning, another one is active, or the plan was already applied: plan again and show the user the new plan. Closes Shaper's card if it's open. Returns what was inserted, what failed and why, what was left out, and overlaps; tell the user about all of them. Does not save the assembly; generated parts are copied to a 'Hardware' folder beside it."""
     return _shaper_call(app, "ApplyAuto", plan_id, json.dumps(lines))
 
 
@@ -1610,7 +1610,7 @@ def check_hardware(app):
 # ---------------------------------------------------------------------------
 # export
 # ---------------------------------------------------------------------------
-@inventor_tool
+@inventor_tool(destructive=True)   # overwrites path if it exists
 def export_document(app, path: str, document: Optional[str] = None):
     """Export a copy by file extension: .stp/.step, .igs/.iges, .sat, .stl, .obj (parts/assemblies); .pdf, .dwg, .dxf (drawings); .bmp/.png/.jpg (image). The open document is unchanged."""
     doc = find_document(app, document)
@@ -1999,7 +1999,7 @@ def measure(app, a: dict[str, Any], b: dict[str, Any], document: Optional[str] =
     return modeling.measure(app, doc, find_occurrence, a, b)
 
 
-@inventor_tool
+@inventor_tool(destructive=True)   # overwrite=True replaces files
 def export_parts(
     app,
     folder: str,
@@ -2014,7 +2014,7 @@ def export_parts(
     return modeling.export_parts(app, doc, folder, format, name_by, overwrite, include_suppressed)
 
 
-@inventor_tool
+@inventor_tool(destructive=True)   # pdf_path is overwritten
 def create_drawing(
     app,
     model: Optional[str] = None,

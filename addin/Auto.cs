@@ -43,11 +43,13 @@ namespace ShaperAddIn
     {
         const double StackTol = 0.025;   // cm: holes this close to one axis are one stack
 
-        bool IsHardware(string file) =>
+        public bool IsHardware(string file) =>
             (Lib != null && file.StartsWith(Lib.Root.TrimEnd('\\') + "\\", StringComparison.OrdinalIgnoreCase))
             || file.StartsWith(GeneratedDir, StringComparison.OrdinalIgnoreCase)
             || file.IndexOf("\\Content Center Files\\", StringComparison.OrdinalIgnoreCase) >= 0
-            || file.IndexOf("\\Shaper Parts\\", StringComparison.OrdinalIgnoreCase) >= 0;
+            // directly in it: a plate in Hardware\Shooter is still a plate
+            || IOPath.GetFileName(IOPath.GetDirectoryName(file)) is string dir
+                && (dir.Equals(PartsDir, StringComparison.OrdinalIgnoreCase) || dir.Equals(OldPartsDir, StringComparison.OrdinalIgnoreCase));
 
         static double[] Canonical(double[] n)
         {

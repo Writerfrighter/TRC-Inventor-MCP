@@ -1021,7 +1021,7 @@ namespace ShaperAddIn
             Tx(doc, "Shaper: shaft", () =>
             {
                 var m = Align(c, axis, mid, dir);
-                occ = asm.Occurrences.Add(path, m);
+                occ = asm.Occurrences.Add(Keep(doc, path), m);   // a cut shaft goes to "Hardware" like other generated parts
                 int j = (i + 1) % 3, k = (i + 2) % 3;
                 TryCircle(bore, out _, out _, out var r);
                 var face = CylinderFace(bore, r);

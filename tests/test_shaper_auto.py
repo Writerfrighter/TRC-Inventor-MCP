@@ -118,7 +118,19 @@ def test_find_occurrence_with_a_slash_in_its_name(monkeypatch):
             server.find_occurrence(asm, path)
 
 
-def test_only_planning_is_read_only_and_neither_is_pre_allowed():
-    assert "plan_auto_assembly" in server.READ_ONLY_TOOLS
-    assert not {"apply_auto_assembly", "insert_part"} & server.READ_ONLY_TOOLS
+def test_auto_assembly_is_not_read_only_or_pre_allowed():
+    # planning can write part files into the CAD library
+    assert not {"plan_auto_assembly", "apply_auto_assembly", "insert_part", "plan_lightening_pockets"} & server.READ_ONLY_TOOLS
     assert not [r for r in installer.allow_rules() if "auto_assembly" in r]
+
+
+def test_find_document_refuses_two_open_files_with_one_name(monkeypatch):
+    def doc(path):
+        return SimpleNamespace(FullFileName=path, DisplayName=path.rsplit("\\", 1)[-1])
+    a, b, hidden = doc(r"C:\bot\shooter\Side Plate.ipt"), doc(r"C:\bot\intake\Side Plate.ipt"), doc(r"C:\bot\Base.ipt")
+    app = SimpleNamespace(Documents=SimpleNamespace(VisibleDocuments=[a, b]))
+    monkeypatch.setattr(server, "items", lambda c: c if isinstance(c, list) else [a, b, hidden])
+    with pytest.raises(server.InventorError, match="matches several"):
+        server.find_document(app, "Side Plate.ipt")
+    assert server.find_document(app, r"C:\bot\intake\Side Plate.ipt") is b
+    assert server.find_document(app, "base") is hidden

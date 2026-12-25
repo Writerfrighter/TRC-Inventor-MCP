@@ -1339,7 +1339,7 @@ def export_parts(app: Any, doc: Any, folder: str, fmt: str = "step", name_by: st
     if ext is None:
         raise InventorError(f"fmt must be one of {', '.join(EXPORT_EXT)}.")
     os.makedirs(folder, exist_ok=True)
-    seen, written, skipped = set(), [], []
+    seen, taken, written, skipped = set(), set(), [], []
     suppressed_files = set()
     if not include_suppressed:
         for occ in items(doc.ComponentDefinition.Occurrences.AllLeafOccurrences):
@@ -1359,7 +1359,12 @@ def export_parts(app: Any, doc: Any, folder: str, fmt: str = "step", name_by: st
         if name_by == "part_number":
             pn = safe(lambda: rd.PropertySets.Item("Design Tracking Properties").Item("Part Number").Value)
             base = pn or base
-        target = os.path.join(folder, _safe_filename(base) + ext)
+        stem, n = _safe_filename(base), 1
+        target = os.path.join(folder, stem + ext)
+        while target.lower() in taken:  # two parts with one name (or Part Number) in this run
+            n += 1
+            target = os.path.join(folder, f"{stem}_{n}{ext}")
+        taken.add(target.lower())
         if os.path.exists(target) and not overwrite:
             skipped.append({"file": rd.FullFileName, "reason": f"{target} exists (overwrite=false)"})
             continue
